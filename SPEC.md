@@ -2,7 +2,7 @@
 
 A starter for the Stellar Buildathon 2026 (Ghana chapter). Built by Herbert Bempong, Accra.
 
-StallPay turns a WhatsApp-style juice order into a Stellar Testnet invoice, then matches the incoming payment back to that order. Reconciliation is the point of the product: it should be obvious when a payment is exact, short, over, or not tied to any invoice.
+StallPay turns a WhatsApp-style juice order into a Stellar Testnet invoice, then matches the incoming payment back to that order. The product is an exception ledger for informal Ghana chat orders: it should be obvious when a payment is exact, underpaid (how much is still owed, in GHS and XLM), overpaid (the excess), or not tied to any invoice.
 
 This document is the scope for 25 November to 1 December 2026. The code in this folder is a working Testnet MVP. It is not a live merchant product and it has no real customers.
 
@@ -17,12 +17,14 @@ Tropi Twist is the demo shop: bottled juice, sold over WhatsApp, GHS 15 per bott
 In scope:
 
 - Paste a WhatsApp-style order and parse the items and total.
+- Let the seller review and edit items and quantities, flagging low-confidence or unknown items, before anything is issued.
 - Price from a fixed catalogue (GHS 15 a bottle) and convert to XLM at a fixed demo rate.
-- Create an invoice with a unique memo, a SEP-7 payment URI and a QR code.
+- Create an invoice with a unique memo, a SEP-7 payment URI and a QR code only after the seller confirms.
+- Generate a paste-back WhatsApp reply (items, totals, memo, SEP-7, QR note) and a still-owed follow-up for underpaid invoices.
 - Create and fund a merchant Testnet keypair with Friendbot.
 - Simulate a buyer paying from a second Testnet account (script, and a clearly labelled demo button).
 - Watch Horizon for incoming payments and match them to invoices by memo and amount.
-- Show a reconciliation view: unpaid, paid, underpaid, overpaid, and unmatched payments.
+- Show an exception ledger: underpaid, overpaid and unmatched at the top, then unpaid invoices waiting for payment, then exact / paid.
 
 Out of scope for Build Week unless time is left after the core path works:
 
@@ -74,6 +76,8 @@ Stored locally in `data/store.json` (gitignored). Secrets never go in this file.
 - `payments[]` — references to payment ids
 - `sep7` — the payment URI
 - `parseMethod` — `regex` or `llm`
+
+Derived at read time (not stored): `owedXlm` / `owedGhs` on underpaid invoices, `excessXlm` / `excessGhs` on overpaid invoices, `whatsappReply`, and `stillOwedReply` when the invoice is underpaid.
 
 ### Payment (incoming, from Horizon)
 
@@ -143,7 +147,7 @@ For each new incoming native payment:
 3. If the memo is missing, unknown, or does not match any invoice → `unmatched`. These stay visible on the reconciliation view. They do not change an invoice.
 4. A non-XLM payment, in this MVP, is also `unmatched` (until a test asset is added).
 
-The dashboard must show all five states clearly, with a Stellar Expert Testnet link for each transaction.
+The main dashboard view is an exception ledger. Exceptions come first: underpaid (with how much is still owed in GHS and XLM), overpaid (with the excess in GHS and XLM), and unmatched payments. Unpaid invoices wait below that. Exact / paid invoices follow. Each on-chain payment has a Stellar Expert Testnet link.
 
 ## AI parsing
 
@@ -153,6 +157,9 @@ Default path: a deterministic parser against the catalogue.
 - Prices always come from the catalogue, never from a number the customer guessed in the chat, and never from the model.
 - If the text mentions a cedi total, the parser may note it, but the invoice amount is still catalogue × quantity.
 - If nothing in the catalogue is found, return an error the seller can fix, or try the LLM fallback.
+- Flag problems for the seller instead of silently invoicing them: an unknown drink, a catalogue drink with no clear quantity, a cedi total in the chat that does not match the catalogue, or a parse that only came from the language model.
+
+`POST /api/parse` returns this review draft only. It does not allocate a memo or create a QR. `POST /api/invoices` requires the confirmed `{ text, items: [{ productId, quantity }], note? }`. The server prices those items from the catalogue again and only then creates the invoice, memo, SEP-7 link and QR. A request with no items returns 400. Scripts may still call `createInvoice(text)`, which parses and then confirms the parsed items in one step.
 
 LLM fallback (optional):
 
@@ -167,10 +174,10 @@ LLM fallback (optional):
 Aim for a live Testnet path, not slides alone.
 
 1. **30s — Problem.** "In Accra a lot of small shops take orders on WhatsApp. I have seen this with a juice brand, Tropi Twist. The order is easy. Matching the payment to the order is not. Receipts sit in the chat and it is hard to tell who has paid, and whether they paid the right amount."
-2. **20s — What StallPay is.** "StallPay turns that chat into a Stellar invoice. Each invoice has a unique memo. When the payment lands on Testnet, the dashboard matches it by memo and amount."
-3. **70s — Live demo.** Paste the sample East Legon order. Show 3 bottles, GHS 45, 3 XLM, the memo, the QR and the SEP-7 link. Run the buyer payment (script or the demo button). Wait for Horizon. The invoice should flip to Paid, with a transaction link.
-4. **40s — Reconciliation.** Show, or quickly run, an underpayment (same memo, smaller amount) and an unmatched payment (wrong or missing memo). Point at the flags. "This is the part I care about. Exact, short, over, or not matched to any order."
-5. **20s — Close.** "This is a Testnet prototype, not a live shop integration. Next I want a test USDC path after the payments workshop, then a 30-day sprint: real WhatsApp notifications and a small seller trial, still with a human confirming the invoice before it goes out."
+2. **20s — What StallPay is.** "StallPay is an exception ledger for those chat orders. The seller confirms the items, then each invoice gets a unique memo. When the payment lands on Testnet, the dashboard shows exact, short, over, or not matched."
+3. **70s — Live demo.** Paste the sample East Legon order. Review the items, confirm, and show 3 bottles, GHS 45, 3 XLM, the memo, the QR, the SEP-7 link, and the paste-back WhatsApp reply. Run the buyer payment (script or the demo button). Wait for Horizon. The invoice should move to Exact / paid, with a transaction link.
+4. **40s — Exception ledger.** Show, or quickly run, an underpayment (same memo, smaller amount) and an unmatched payment (wrong or missing memo). Point at still owed, in GHS and XLM, and at the follow-up message. "This is the part I care about. Exact, short, over, or not matched to any order."
+5. **20s — Close.** "This is a Testnet prototype, not a live shop integration. Next I want a test USDC path after the payments workshop, then a 30-day sprint: real WhatsApp notifications and a small seller trial."
 
 If Horizon is slow, have a recording and a known transaction hash ready. Do not invent a paid result.
 
@@ -210,3 +217,55 @@ Times are Accra (UTC+0). Workshops are 16:00–17:00, office hours 17:30–18:30
 Already in this repo: regex parser with optional LLM fallback, invoice + memo + SEP-7 + QR, Friendbot setup, buyer payment script, Horizon polling, matcher, reconciliation UI, tests for the parser and the matcher, an end-to-end Testnet demo script.
 
 Likely Build Week additions, in order: a confirmed test USDC path; Varial wallet check of the QR; a short demo video; optional Soroban invoice record; a one-line human "confirm invoice" step before the request is shown to a buyer.
+
+## Originality check (23 November 2026)
+
+Herbert asked for a check against existing Stellar work before Build Week. This section is research only. No code was changed. Every project below was verified against a live official page, an official SCF recap, or a public hackathon listing. Projects were not invented. The Nordic payments company Vibrant (vibrant.io) was looked at and excluded: it is not a Stellar product. The former Stellar Vibrant wallet, now Vesseo, is a consumer USDC wallet, not an invoice or reconciliation tool, so it is not in the list.
+
+What was searched: official SCF #44 and #45 recaps and the older SCF #29 recap; OpenGrants SCF records; DoraHacks and Devpost Stellar invoice / payment-link / POS projects; and official sites for African and global Stellar merchant tools (invoices, payment links, WhatsApp commerce, POS). Public write-ups of Stellar 14 in Accra did not name enough project detail to include a Ghana cohort app here.
+
+### Closest projects
+
+Ranked by overlap with StallPay (WhatsApp or chat order → invoice on Stellar → match the payment, including short, over and unmatched amounts).
+
+1. **Nexar** — [DoraHacks listing](https://dorahacks.io/buidl/36330), [GitHub](https://github.com/rohitjadhav07/Nexar). Stellar Hackathon 2025 project: an AI chat turns natural-language commands such as “Create invoice for 500 USDC” into a shareable Stellar invoice with a payment link and a QR code. **Closest technically.** It already does AI-to-invoice and QR on Stellar. It is aimed at freelancers, social payments and bill splits, not at a Ghana shop’s existing WhatsApp order thread, and it does not make underpaid / overpaid / unmatched reconciliation the product.
+
+2. **Catlog** — [payments page](https://www.catlog.shop/payments), [invoice and payment-link guide](https://blog.catlog.shop/how-to-collect-payments-faster-using-invoices-and-payment-links/). Nigerian business app for stores, invoices and payment links, including GHS, with links sent by WhatsApp, email or SMS and a paid / not-paid view. Awarded in [SCF #45](https://medium.com/stellar-community/scf-45-round-recap-1ecf281821ab) ($97,000) to use Stellar USDC as a settlement and payout layer ([OpenGrants record](https://opengrants.daostar.org/system/scf/project/catlog)). **Closest as an African merchant product.** The shop-and-WhatsApp-link shape is familiar. It is a full store and checkout (the public site describes Paystack, cards and transfers), not an AI parse of a pasted customer order, and not an on-chain memo matcher for the wrong amount.
+
+3. **lomi.** — [invoicing](https://lomi.africa/invoicing). Live francophone West African payment processor: create an invoice or payment link, share it by email or WhatsApp, and get notified when it is paid, with a reference so the books can match the payment. Awarded in [SCF #45](https://medium.com/stellar-community/scf-45-round-recap-1ecf281821ab) ($95,000) to connect its mobile-money and card checkout to a Stellar XOF/USDC bridge ([OpenGrants record](https://opengrants.daostar.org/system/scf/project/lomi)). **Close on “send a WhatsApp invoice link.”** It is a MoMo/card checkout in the UEMOA zone, not a Ghana chat-order parser or an exception ledger for short and unmatched Stellar payments.
+
+4. **Paycashless** — [official site](https://www.paycashless.com/). Nigerian SME payments: invoicing, a virtual POS, and a WhatsApp notification when a customer’s bank transfer lands. Awarded in [SCF #44](https://medium.com/stellar-community/scf-44-round-recap-b5e8acd87045) ($78,000) as a payments and financial-management platform for Nigerian SMEs ([OpenGrants record](https://opengrants.daostar.org/system/scf/project/paycashless)). **Close on SME invoicing and WhatsApp payment alerts.** The public product is bank-transfer collection first. It does not parse a WhatsApp order into a Stellar invoice or flag under / over / unmatched on-chain payments by memo.
+
+5. **Link2Pay** — [DoraHacks listing](https://dorahacks.io/buidl/46217), [link2pay.xyz](https://www.link2pay.xyz/). Non-custodial Stellar payment links and invoices, with real-time payment status, built for a USDC-to-peso off-ramp in Latin America (PULSO Hackathon / Impacta). **Close as a Stellar invoice and payment-link app.** It is formal cross-border invoicing for Colombia, not informal Ghana WhatsApp orders or mismatch reconciliation.
+
+6. **payBeam** — [Devpost](https://devpost.com/software/paybeam). Stellar invoice links, a merchant dashboard and split / third-party payments. Submitted to The Africa Hack (ALX bounty, GlobaChain payments / stablecoin track on Stellar). **Close as a Stellar invoice-link dashboard.** The distinctive idea is splitting a bill, not reading a chat order or classifying short and unmatched payments.
+
+7. **Azza** — [useazza.com](https://useazza.com/). WhatsApp “financial super app” for African users, including GHS, for send / receive / buy / sell and cross-border payouts. Awarded in [SCF #44](https://medium.com/stellar-community/scf-44-round-recap-b5e8acd87045) ($89,000) and described there as a stablecoin payments platform built on WhatsApp ([OpenGrants record](https://opengrants.daostar.org/system/scf/project/azza)). **Close on WhatsApp money in Africa, including Ghana cedis.** It is a wallet and remittance chat, not a merchant invoice or payment matcher. Important caveat: the official FAQ, as of this check, lists Optimism, Ethereum, Solana, BSC, Tron, Polygon, Arbitrum, Base, Celo, Lisk and Assetchain, and does not mention Stellar. The SCF award is real; the live public site should not be described as a Stellar-only product.
+
+8. **Beans** — [Check-out API](https://www.beansapp.com/info/check-out-api), [merchant QR SDK](https://github.com/Beans-BV/beans-merchant-sdk-javascript). Long-standing Stellar wallet with a merchant check-out API (amount, address, currency, optional memo, webhook) and an SDK to generate QR payment requests. The check-out page states it is a two-time SCF winner. **Close as a Stellar merchant QR and memo payment request.** It is a checkout and remittance rail, not WhatsApp order intake, and the public merchant API is about confirming a processed payment, not an under / over / unmatched ledger.
+
+9. **Blink** — [useblinkapp.com](https://useblinkapp.com/), [docs](https://docs.useblinkapp.com/introduction). Merchant stablecoin payments that settle to Stellar USDC. Official docs describe shareable payment links, a checkout SDK and an API; the [SCF #44](https://medium.com/stellar-community/scf-44-round-recap-b5e8acd87045) award ($75,000) also describes in-person receipt of crypto over Bluetooth with instant local-currency settlement ([OpenGrants record](https://opengrants.daostar.org/system/scf/project/blink)). **Close as a Stellar merchant payment-link and POS tool.** It marks a checkout paid and sends a receipt. It is not a parser for a WhatsApp order, and it is not built around mismatched amounts.
+
+### How different StallPay is
+
+The overlap is real and should be said plainly in the pitch. Stellar already has invoice links and QR codes (Nexar, payBeam, Link2Pay, Beans, Blink). African SCF-backed products already send invoices or payment links on WhatsApp, or notify a merchant there (Catlog, lomi., Paycashless). Nexar already uses AI to create a Stellar invoice from a sentence.
+
+What did not turn up, in these sources, is the specific job StallPay is aimed at: a small Accra shop already taking orders in an ordinary WhatsApp chat, pasting that message, pricing it from a local catalogue in cedis, issuing a Stellar request, and then treating **reconciliation of the wrong payment** as the product — exact, short, over, or not matched to any order. Most neighbouring tools are wallets, checkouts or storefronts that track paid versus not paid. StallPay should not claim to be the first Stellar invoice, the first payment link, or the first WhatsApp money app. It should claim a narrower, truer thing: an exception ledger for informal Ghana chat orders.
+
+### Scope and positioning changes (buildable alone by 1 December)
+
+Do not start a new product this week. Keep the existing Testnet path. These three changes sharpen the story and stay small.
+
+1. **Lead with the exception ledger, not “AI invoices.”** In the UI and the pitch, the first thing a judge should see after a payment is the status: paid, underpaid (how much is still owed, in GHS and XLM), overpaid, or unmatched. That is the gap versus Catlog, lomi., Blink and Nexar, and the starter already does most of it. A short “still owed” line on an underpaid invoice is enough. Do not compete with Azza as a WhatsApp wallet.
+
+2. **The seller confirms the parsed order before the request goes out.** The customer message can be messy, and prices must stay on the catalogue. A confirm step — items, GHS total, XLM amount, then issue — is a one-screen change, fits a real Ghana shop, and is different from Nexar’s “the AI just sends it.” It also matches the honesty rule already in this spec: the model does not set the price.
+
+3. **Stay in the shop’s existing WhatsApp thread.** Catlog and lomi. already “send a payment link on WhatsApp.” StallPay should start from a *pasted incoming order*, then give the seller a ready reply to paste back in the same chat (amount, memo, SEP-7 link, and the QR). No WhatsApp Business API is required this week. That keeps the demo local and avoids looking like another bot the customer has to message.
+
+### Status of these changes
+
+Herbert approved these three changes on 23 November 2026. They are implemented in this folder:
+
+1. The dashboard’s main reconciliation view is an exception ledger. Underpaid (still owed in GHS and XLM), overpaid (excess in GHS and XLM), and unmatched sit at the top. Unpaid invoices wait below. Exact / paid invoices follow.
+2. `POST /api/parse` returns a review draft only. The invoice, memo, SEP-7 link and QR are created only after `POST /api/invoices` with the seller’s confirmed `{ text, items }`. Low-confidence and unknown items are flagged for review. Scripts may still call `createInvoice(text)` as an implicit confirm of the parser output.
+3. After confirm, the invoice view includes a paste-back WhatsApp reply (items, GHS total, XLM amount, memo, SEP-7 link, and a note about the QR) with a copy button, plus a follow-up “still owed” message when the invoice is underpaid. No WhatsApp Business API is used.

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>StallPay — Tropi Twist Testnet invoices</title>
+    <title>StallPay — Tropi Twist exception ledger</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -12,8 +12,9 @@
         <p class="eyebrow">Herbert Bempong · Accra · Stellar Testnet</p>
         <h1>StallPay</h1>
         <p class="lede">
-          Paste a WhatsApp-style juice order, send a Stellar payment request, and
-          match what actually lands on-chain.
+          An exception ledger for informal Ghana chat orders. Paste a WhatsApp
+          juice order, confirm the items, send a Stellar payment request, and
+          see what is still owed, overpaid, or unmatched.
         </p>
       </div>
       <div class="pill-stack">
@@ -34,33 +35,21 @@
       <div class="counts" id="summary-counts"></div>
     </section>
 
-    <main class="grid">
-      <section class="card">
-        <h2>New order</h2>
-        <label for="order-text">WhatsApp message</label>
-        <textarea id="order-text" rows="6" placeholder="Paste the customer's message here"></textarea>
-        <div class="row">
-          <button type="button" class="secondary" id="sample-btn">Use sample order</button>
-          <button type="button" id="create-btn">Create invoice</button>
-        </div>
-        <p class="status" id="order-status"></p>
-        <div id="preview" hidden></div>
-      </section>
-
-      <section class="card" id="invoice-card">
-        <h2>Payment request</h2>
-        <p class="muted" id="invoice-empty">Create an invoice to see the memo, QR code and SEP-7 link.</p>
-        <div id="invoice-detail" hidden></div>
-      </section>
-    </main>
-
-    <section class="card">
+    <section class="card ledger" id="ledger">
       <div class="row spread">
-        <h2>Reconciliation</h2>
+        <div>
+          <h2>Exception ledger</h2>
+          <p class="muted">
+            Exceptions sit at the top: underpaid, overpaid, and unmatched.
+            Invoices waiting for payment and exact matches follow.
+          </p>
+        </div>
         <div class="row">
           <button type="button" class="secondary" id="sync-btn">Sync Horizon now</button>
         </div>
       </div>
+
+      <h3>Underpaid</h3>
       <div class="table-wrap">
         <table>
           <thead>
@@ -69,12 +58,31 @@
               <th>Order</th>
               <th>Expected</th>
               <th>Received</th>
-              <th>Status</th>
+              <th>Still owed</th>
               <th></th>
             </tr>
           </thead>
-          <tbody id="invoice-rows">
-            <tr><td colspan="6" class="muted">No invoices yet.</td></tr>
+          <tbody id="underpaid-rows">
+            <tr><td colspan="6" class="muted">No underpaid invoices.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Overpaid</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Memo</th>
+              <th>Order</th>
+              <th>Expected</th>
+              <th>Received</th>
+              <th>Excess</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="overpaid-rows">
+            <tr><td colspan="6" class="muted">No overpaid invoices.</td></tr>
           </tbody>
         </table>
       </div>
@@ -96,7 +104,65 @@
           </tbody>
         </table>
       </div>
+
+      <h3>Waiting for payment</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Memo</th>
+              <th>Order</th>
+              <th>Expected</th>
+              <th>Received</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="waiting-rows">
+            <tr><td colspan="6" class="muted">No unpaid invoices.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Exact / paid</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Memo</th>
+              <th>Order</th>
+              <th>Expected</th>
+              <th>Received</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="exact-rows">
+            <tr><td colspan="6" class="muted">No exact payments yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
     </section>
+
+    <main class="grid">
+      <section class="card">
+        <h2>New order</h2>
+        <label for="order-text">WhatsApp message</label>
+        <textarea id="order-text" rows="6" placeholder="Paste the customer's message here"></textarea>
+        <div class="row">
+          <button type="button" class="secondary" id="sample-btn">Use sample order</button>
+          <button type="button" id="review-btn">Review order</button>
+        </div>
+        <p class="status" id="order-status"></p>
+        <div id="preview" hidden></div>
+      </section>
+
+      <section class="card" id="invoice-card">
+        <h2>Payment request</h2>
+        <p class="muted" id="invoice-empty">Confirm an order to create the invoice, memo, QR code and WhatsApp reply.</p>
+        <div id="invoice-detail" hidden></div>
+      </section>
+    </main>
 
     <footer>
       <p>

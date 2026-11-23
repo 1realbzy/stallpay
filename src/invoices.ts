@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { ghsToXlm } from "./catalogue.ts";
+import { ghsToXlm, publicCatalogue, roundCedis } from "./catalogue.ts";
 import { config } from "./config.ts";
 import { parseWithLlm } from "./llm.ts";
-import { applyPayment, summarise } from "./matcher.ts";
+import { applyPayment, buildLedger, invoiceBalances, summarise } from "./matcher.ts";
 import { makeMemo } from "./memo.ts";
-import { parseOrder } from "./parser.ts";
+import { messagesForInvoice } from "./messages.ts";
+import { parseOrder, priceItems, type ParsedItem } from "./parser.ts";
 import { qrDataUrl } from "./qr.ts";
 import { buildSep7PayUri } from "./sep7.ts";
 import { getInvoice, latestInvoice, loadStore, updateStore } from "./store.ts";
@@ -20,7 +21,14 @@ import {
   merchantKeypair,
   sendPayment,
 } from "./stellar.ts";
-import type { Invoice } from "./types.ts";
+import type { Invoice, InvoiceItem } from "./types.ts";
+
+export type ConfirmInvoiceInput = {
+  sourceText: string;
+  items: { productId?: string; name?: string; quantity?: number }[];
+  note?: string;
+  parseMethod?: "regex" | "llm";
+};
 
 export async function parseAndPrice(text: string) {
   const parsed = await parseOrder(text, {
@@ -34,15 +42,36 @@ export async function parseAndPrice(text: string) {
       : undefined,
   });
   const amountXlm = parsed.ok ? ghsToXlm(parsed.amountGhs, config.ghsPerXlm) : "0";
-  return { parsed, amountXlm, ghsPerXlm: config.ghsPerXlm };
+  return {
+    parsed,
+    amountXlm,
+    ghsPerXlm: config.ghsPerXlm,
+    catalogue: publicCatalogue(),
+  };
 }
 
 export async function createInvoice(text: string): Promise<Invoice> {
-  const { parsed, amountXlm } = await parseAndPrice(text);
+  const { parsed } = await parseAndPrice(text);
   if (!parsed.ok) {
     throw new Error(parsed.error || "Could not parse that order");
   }
+  return confirmInvoice({
+    sourceText: text,
+    items: parsed.items,
+    note: parsed.note,
+    parseMethod: parsed.method,
+  });
+}
 
+export async function confirmInvoice(input: ConfirmInvoiceInput): Promise<Invoice> {
+  const priced = priceItems(input.items);
+  if (priced.length === 0) {
+    throw new Error("Confirm at least one catalogue item with a quantity greater than zero.");
+  }
+
+  const amountGhs = roundCedis(priced.reduce((sum, item) => sum + item.lineTotalGhs, 0));
+  const amountXlm = ghsToXlm(amountGhs, config.ghsPerXlm);
+  const items = toInvoiceItems(priced);
   const merchant = merchantKeypair().publicKey();
   let created: Invoice | undefined;
   await updateStore((store) => {
@@ -51,10 +80,10 @@ export async function createInvoice(text: string): Promise<Invoice> {
       id: randomUUID(),
       memo,
       createdAt: new Date().toISOString(),
-      sourceText: text.trim(),
-      customerNote: parsed.note,
-      items: parsed.items,
-      amountGhs: parsed.amountGhs,
+      sourceText: input.sourceText.trim(),
+      customerNote: (input.note ?? "").trim(),
+      items,
+      amountGhs,
       amountXlm,
       asset: "XLM",
       status: "unpaid",
@@ -65,12 +94,21 @@ export async function createInvoice(text: string): Promise<Invoice> {
         amount: amountXlm,
         memo,
       }),
-      parseMethod: parsed.method,
+      parseMethod: input.parseMethod === "llm" ? "llm" : "regex",
     };
     store.invoices.push(created);
   });
   if (!created) throw new Error("Invoice was not saved");
   return created;
+}
+
+export function enrichInvoice(invoice: Invoice) {
+  const balances = invoiceBalances(invoice, config.ghsPerXlm);
+  return {
+    ...invoice,
+    ...balances,
+    ...messagesForInvoice(invoice, balances),
+  };
 }
 
 export async function invoiceView(idOrMemo: string) {
@@ -79,7 +117,7 @@ export async function invoiceView(idOrMemo: string) {
   if (!invoice) return null;
   const payments = store.payments.filter((payment) => payment.invoiceId === invoice.id);
   return {
-    invoice,
+    invoice: enrichInvoice(invoice),
     payments,
     qrDataUrl: await qrDataUrl(invoice.sep7),
     explorerPayments: payments.map((payment) => ({
@@ -87,6 +125,16 @@ export async function invoiceView(idOrMemo: string) {
       explorerUrl: explorerTxUrl(payment.transactionHash),
     })),
   };
+}
+
+function toInvoiceItems(items: ParsedItem[]): InvoiceItem[] {
+  return items.map((item) => ({
+    productId: item.productId,
+    name: item.name,
+    quantity: item.quantity,
+    unitPriceGhs: item.unitPriceGhs,
+    lineTotalGhs: item.lineTotalGhs,
+  }));
 }
 
 export async function syncPayments() {
@@ -118,6 +166,11 @@ export async function dashboard() {
   } catch {
     balanceXlm = "unavailable";
   }
+  const invoices = [...store.invoices].reverse().map(enrichInvoice);
+  const unmatchedPayments = store.payments
+    .filter((payment) => payment.match === "unmatched")
+    .reverse()
+    .map((payment) => ({ ...payment, explorerUrl: explorerTxUrl(payment.transactionHash) }));
   return {
     merchantPublicKey: merchant,
     merchantExplorerUrl: explorerAccountUrl(merchant),
@@ -125,12 +178,11 @@ export async function dashboard() {
     ghsPerXlm: config.ghsPerXlm,
     llmEnabled: Boolean(config.llmApiKey),
     network: "testnet",
+    catalogue: publicCatalogue(),
     summary: summarise(store.invoices, store.payments),
-    invoices: [...store.invoices].reverse(),
-    unmatchedPayments: store.payments
-      .filter((payment) => payment.match === "unmatched")
-      .reverse()
-      .map((payment) => ({ ...payment, explorerUrl: explorerTxUrl(payment.transactionHash) })),
+    ledger: buildLedger(invoices, unmatchedPayments),
+    invoices,
+    unmatchedPayments,
     payments: [...store.payments].reverse().map((payment) => ({
       ...payment,
       explorerUrl: explorerTxUrl(payment.transactionHash),

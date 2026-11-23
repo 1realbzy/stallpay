@@ -78,16 +78,8 @@ export function formatXlm(value: number | string): string {
   if (!Number.isFinite(asNumber) || asNumber < 0) {
     throw new Error("Invalid XLM amount");
   }
-  return asNumber.toFixed(7).replace(/\.?0+$/, (match) => {
-    // Keep at least one digit after a zero amount? Stellar accepts "1" or "1.0000000".
-    // Use a clean decimal string with up to 7 places, trimming trailing zeros but
-    // leaving a leading integer ("3" not "3.").
-    return match.startsWith(".") ? "" : match;
-  });
+  return asNumber.toFixed(7).replace(/0+$/, "").replace(/\.$/, "");
 }
-
-// The trim above can turn 3.0000000 into "3", which is valid.
-// 1.5000000 becomes "1.5". Good.
 
 export function toStroops(amount: string | number): bigint {
   const text = typeof amount === "number" ? formatXlm(amount) : amount.trim();
@@ -114,4 +106,30 @@ export function addXlm(a: string | number, b: string | number): string {
   const whole = sum / 10_000_000n;
   const frac = (sum % 10_000_000n).toString().padStart(7, "0");
   return formatXlm(`${whole.toString()}.${frac}`);
+}
+
+export function subtractXlm(left: string | number, right: string | number): string {
+  const diff = toStroops(left) - toStroops(right);
+  if (diff < 0n) {
+    throw new Error("subtractXlm would be negative");
+  }
+  const whole = diff / 10_000_000n;
+  const frac = (diff % 10_000_000n).toString().padStart(7, "0");
+  return formatXlm(`${whole.toString()}.${frac}`);
+}
+
+export function xlmToGhs(amountXlm: string | number, ghsPerXlm: number): number {
+  if (ghsPerXlm <= 0) throw new Error("GHS_PER_XLM must be greater than zero");
+  const stroops = toStroops(amountXlm);
+  const rateHundredths = BigInt(Math.round(ghsPerXlm * 100));
+  const roundedCediHundredths = (stroops * rateHundredths + 5_000_000n) / 10_000_000n;
+  return Number(roundedCediHundredths) / 100;
+}
+
+export function publicCatalogue(): { id: string; name: string; priceGhs: number }[] {
+  return PRODUCTS.map((product) => ({
+    id: product.id,
+    name: product.name,
+    priceGhs: product.priceGhs,
+  }));
 }

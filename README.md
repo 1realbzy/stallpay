@@ -4,17 +4,18 @@ StallPay turns a WhatsApp-style juice order into a Stellar Testnet invoice, then
 
 It is a starter for the Stellar Buildathon 2026 (Ghana chapter), built by Herbert Bempong in Accra. It is a Testnet prototype. It is not a live shop integration and it has no users.
 
-The shop in the demo is Tropi Twist: bottled juice at GHS 15, ordered over WhatsApp. The interesting part is reconciliation. The dashboard should show whether a payment is exact, short, over, or not tied to any invoice.
+The shop in the demo is Tropi Twist: bottled juice at GHS 15, ordered over WhatsApp. The product is an exception ledger for informal Ghana chat orders: exact, underpaid (how much is still owed, in GHS and XLM), overpaid (the excess), or unmatched.
 
 ## What it does
 
 - Parses a pasted WhatsApp order (regex first, optional LLM if a key is set).
-- Prices from a catalogue, not from a number the customer typed.
+- Lets the seller review and edit items and quantities, and flags low-confidence or unknown items.
+- Prices from a catalogue, not from a number the customer typed. The invoice, memo and QR are created only after the seller confirms.
 - Converts cedis to XLM at a fixed demo rate: 15 GHS = 1 XLM, so one bottle is 1 XLM.
-- Creates an invoice with a unique `SP-` memo, a SEP-7 payment link and a QR code.
+- After confirm, generates a short WhatsApp reply to paste back into the existing chat (items, GHS total, XLM amount, memo, SEP-7 link, and a note about the QR), with a copy button.
 - Funds a merchant and a buyer account on Testnet with Friendbot.
 - Lets you simulate a buyer payment with `npm run pay` or a labelled button in the dashboard.
-- Watches Horizon and updates the invoice: paid, underpaid, overpaid, or unmatched.
+- Watches Horizon and updates the exception ledger: exact, underpaid (with a still-owed follow-up message), overpaid, or unmatched.
 
 The full design, risks and Build Week plan are in [SPEC.md](./SPEC.md).
 
@@ -65,7 +66,7 @@ The dashboard can do the same three demo payments so you do not need two browser
 Hi, please I want 2 Tropi Twist pineapple and 1 mango. Deliver to East Legon. Thanks
 ```
 
-That should become 2 pineapple + 1 mango = GHS 45 = 3 XLM.
+That should become 2 pineapple + 1 mango = GHS 45 = 3 XLM. In the dashboard, review the items, click Confirm, then copy the WhatsApp reply into the chat.
 
 ## Optional LLM fallback
 

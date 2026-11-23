@@ -1,5 +1,6 @@
 import { SAMPLE_ORDER } from "../src/sample.ts";
-import { createInvoice, resetLocalLedger, simulateBuyerPayment, syncPayments } from "../src/invoices.ts";
+import { createInvoice, enrichInvoice, resetLocalLedger, simulateBuyerPayment, syncPayments } from "../src/invoices.ts";
+import { buildLedger } from "../src/matcher.ts";
 import { requireSecrets } from "../src/config.ts";
 import { accountExists, fundWithFriendbot, loadBalanceXlm, merchantKeypair, buyerKeypair } from "../src/stellar.ts";
 import { loadStore } from "../src/store.ts";
@@ -55,9 +56,22 @@ const paid = store.invoices.find((invoice) => invoice.id === paidInvoice.id)!;
 const short = store.invoices.find((invoice) => invoice.id === shortInvoice.id)!;
 const orphan = store.payments.find((payment) => payment.transactionHash === unmatched.hash)!;
 
+const enrichedShort = enrichInvoice(short);
+const enrichedPaid = enrichInvoice(paid);
+const ledger = buildLedger([enrichedPaid, enrichedShort], [orphan]);
+if (enrichedShort.owedXlm !== "0.6" || enrichedShort.owedGhs !== 9) {
+  throw new Error(`Expected 0.6 XLM / GHS 9 still owed, got ${enrichedShort.owedXlm} XLM / GHS ${enrichedShort.owedGhs}`);
+}
+if (!enrichedShort.stillOwedReply?.includes("GHS 9") || !enrichedShort.whatsappReply.includes(short.memo)) {
+  throw new Error("Missing still-owed or WhatsApp paste-back message");
+}
+if (ledger.exceptions.underpaid.length !== 1 || ledger.exact.length !== 1 || ledger.exceptions.unmatched.length !== 1) {
+  throw new Error("Exception ledger did not group the demo invoices as expected");
+}
+
 console.log("\nDemo results");
 console.log(`  ${paid.memo}  ${paid.status}  expected ${paid.amountXlm}  received ${paid.paidXlm}  ${exact.explorerUrl}`);
-console.log(`  ${short.memo}  ${short.status}  expected ${short.amountXlm}  received ${short.paidXlm}  ${under.explorerUrl}`);
+console.log(`  ${short.memo}  ${short.status}  expected ${short.amountXlm}  received ${short.paidXlm}  still owed ${enrichedShort.owedXlm} XLM / GHS ${enrichedShort.owedGhs}  ${under.explorerUrl}`);
 console.log(`  unmatched     ${orphan.match}   ${orphan.amount} XLM  ${unmatched.explorerUrl}`);
 console.log("\nEnd-to-end Testnet demo passed.");
 

@@ -1,5 +1,22 @@
-import { addXlm, compareXlm } from "./catalogue.ts";
+import { addXlm, compareXlm, subtractXlm, xlmToGhs } from "./catalogue.ts";
 import type { IncomingPayment, Invoice, InvoiceStatus, PaymentMatch } from "./types.ts";
+
+export type InvoiceBalances = {
+  owedXlm: string;
+  owedGhs: number;
+  excessXlm: string;
+  excessGhs: number;
+};
+
+export type LedgerGroups<TInvoice, TPayment> = {
+  exceptions: {
+    underpaid: TInvoice[];
+    overpaid: TInvoice[];
+    unmatched: TPayment[];
+  };
+  waiting: TInvoice[];
+  exact: TInvoice[];
+};
 
 export type MatchInput = {
   id: string;
@@ -90,4 +107,41 @@ export function summarise(invoices: Invoice[], payments: IncomingPayment[]) {
   for (const invoice of invoices) counts[invoice.status] += 1;
   counts.unmatchedPayments = payments.filter((payment) => payment.match === "unmatched").length;
   return counts;
+}
+
+export function invoiceBalances(invoice: Invoice, ghsPerXlm: number): InvoiceBalances {
+  if (invoice.status === "underpaid") {
+    const owedXlm = subtractXlm(invoice.amountXlm, invoice.paidXlm);
+    return {
+      owedXlm,
+      owedGhs: xlmToGhs(owedXlm, ghsPerXlm),
+      excessXlm: "0",
+      excessGhs: 0,
+    };
+  }
+  if (invoice.status === "overpaid") {
+    const excessXlm = subtractXlm(invoice.paidXlm, invoice.amountXlm);
+    return {
+      owedXlm: "0",
+      owedGhs: 0,
+      excessXlm,
+      excessGhs: xlmToGhs(excessXlm, ghsPerXlm),
+    };
+  }
+  return { owedXlm: "0", owedGhs: 0, excessXlm: "0", excessGhs: 0 };
+}
+
+export function buildLedger<TInvoice extends { status: InvoiceStatus }, TPayment>(
+  invoices: TInvoice[],
+  unmatchedPayments: TPayment[],
+): LedgerGroups<TInvoice, TPayment> {
+  return {
+    exceptions: {
+      underpaid: invoices.filter((invoice) => invoice.status === "underpaid"),
+      overpaid: invoices.filter((invoice) => invoice.status === "overpaid"),
+      unmatched: unmatchedPayments,
+    },
+    waiting: invoices.filter((invoice) => invoice.status === "unpaid"),
+    exact: invoices.filter((invoice) => invoice.status === "paid"),
+  };
 }

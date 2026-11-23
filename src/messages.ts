@@ -1,0 +1,84 @@
+import type { Invoice, InvoiceItem } from "./types.ts";
+
+export function paymentRequestMessage(input: {
+  items: Pick<InvoiceItem, "quantity" | "name">[];
+  amountGhs: number;
+  amountXlm: string;
+  memo: string;
+  sep7: string;
+  customerNote?: string;
+}): string {
+  const lines = [
+    "Hi, here is your Tropi Twist order:",
+    "",
+    ...input.items.map((item) => `${item.quantity} × ${item.name}`),
+    "",
+    `Total: GHS ${formatGhs(input.amountGhs)} (${input.amountXlm} XLM on Stellar Testnet).`,
+    `Memo: ${input.memo} (please include this exact memo when you pay).`,
+    "",
+    "Pay with this link:",
+    input.sep7,
+    "",
+    "You can also scan the QR code I am sending in this chat.",
+  ];
+  if (input.customerNote) {
+    lines.push("", `Delivery: ${input.customerNote}`);
+  }
+  lines.push("", "Thank you.");
+  return lines.join("\n");
+}
+
+export function stillOwedMessage(input: {
+  memo: string;
+  amountGhs: number;
+  amountXlm: string;
+  paidXlm: string;
+  owedGhs: number;
+  owedXlm: string;
+  sep7: string;
+}): string {
+  return [
+    `Hi, I received ${input.paidXlm} XLM for memo ${input.memo}.`,
+    `The order is ${input.amountXlm} XLM (GHS ${formatGhs(input.amountGhs)}).`,
+    "",
+    `You still owe GHS ${formatGhs(input.owedGhs)} (${input.owedXlm} XLM). Please send the balance with the same memo ${input.memo}.`,
+    "",
+    "Pay with this link:",
+    input.sep7,
+    "",
+    "You can also scan the QR code I am sending in this chat.",
+    "",
+    "Thank you.",
+  ].join("\n");
+}
+
+export function messagesForInvoice(
+  invoice: Invoice,
+  balances: { owedGhs: number; owedXlm: string },
+): { whatsappReply: string; stillOwedReply: string | null } {
+  const whatsappReply = paymentRequestMessage({
+    items: invoice.items,
+    amountGhs: invoice.amountGhs,
+    amountXlm: invoice.amountXlm,
+    memo: invoice.memo,
+    sep7: invoice.sep7,
+    customerNote: invoice.customerNote,
+  });
+  const stillOwedReply =
+    invoice.status === "underpaid"
+      ? stillOwedMessage({
+          memo: invoice.memo,
+          amountGhs: invoice.amountGhs,
+          amountXlm: invoice.amountXlm,
+          paidXlm: invoice.paidXlm,
+          owedGhs: balances.owedGhs,
+          owedXlm: balances.owedXlm,
+          sep7: invoice.sep7,
+        })
+      : null;
+  return { whatsappReply, stillOwedReply };
+}
+
+function formatGhs(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(2);
+}

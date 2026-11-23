@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ghsToXlm } from "../src/catalogue.ts";
-import { parseOrder, parseOrderText } from "../src/parser.ts";
+import { parseOrder, parseOrderText, priceItems } from "../src/parser.ts";
 import { SAMPLE_ORDER } from "../src/sample.ts";
 
 describe("parseOrderText", () => {
@@ -19,6 +19,10 @@ describe("parseOrderText", () => {
     assert.equal(result.amountGhs, 45);
     assert.equal(ghsToXlm(result.amountGhs, 15), "3");
     assert.match(result.note.toLowerCase(), /east legon/);
+    assert.equal(result.confidence, "high");
+    assert.equal(result.needsReview, false);
+    assert.equal(result.flags.length, 0);
+    assert.equal(result.unknownMentions.length, 0);
   });
 
   it("reads 2x and word quantities", () => {
@@ -103,5 +107,61 @@ describe("parseOrder", () => {
     const result = await parseOrder("hello only");
     assert.equal(result.ok, false);
     assert.equal(result.method, "regex");
+  });
+});
+
+describe("parse flags", () => {
+  it("flags an unknown item while keeping catalogue drinks", () => {
+    const result = parseOrderText("2 pineapple and 1 orange please");
+    assert.equal(result.ok, true);
+    assert.deepEqual(
+      result.items.map((item) => [item.productId, item.quantity]),
+      [["pineapple", 2]],
+    );
+    assert.equal(result.amountGhs, 30);
+    assert.equal(result.needsReview, true);
+    assert.equal(result.confidence, "low");
+    assert.ok(result.unknownMentions.some((mention) => /orange/i.test(mention.raw)));
+    assert.ok(result.flags.some((flag) => flag.code === "unknown_item"));
+  });
+
+  it("flags a catalogue drink with no quantity as low confidence", () => {
+    const result = parseOrderText("I want pineapple please");
+    assert.equal(result.ok, true);
+    assert.equal(result.items[0].productId, "pineapple");
+    assert.equal(result.items[0].quantity, 1);
+    assert.equal(result.items[0].confidence, "low");
+    assert.ok(result.items[0].flags.includes("quantity_unclear"));
+    assert.ok(result.flags.some((flag) => flag.code === "quantity_unclear"));
+    assert.equal(result.needsReview, true);
+  });
+
+  it("flags a mentioned cedi total that does not match the catalogue", () => {
+    const result = parseOrderText("2 mango please, I think that is 80 cedis");
+    assert.equal(result.ok, true);
+    assert.equal(result.amountGhs, 30);
+    assert.equal(result.mentionedTotalGhs, 80);
+    assert.ok(result.flags.some((flag) => flag.code === "total_mismatch"));
+    assert.equal(result.needsReview, true);
+  });
+});
+
+describe("priceItems", () => {
+  it("reprices seller edits from the catalogue, not from a typed line total", () => {
+    const items = priceItems([
+      { productId: "pineapple", quantity: 3 },
+      { name: "mango", quantity: 1 },
+    ]);
+    assert.deepEqual(
+      items.map((item) => [item.productId, item.quantity, item.lineTotalGhs]),
+      [
+        ["pineapple", 3, 45],
+        ["mango", 1, 15],
+      ],
+    );
+    assert.equal(
+      items.reduce((sum, item) => sum + item.lineTotalGhs, 0),
+      60,
+    );
   });
 });

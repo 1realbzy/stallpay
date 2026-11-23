@@ -2,7 +2,7 @@ import express from "express";
 import path from "node:path";
 import { config, requireSecrets } from "./config.ts";
 import {
-  createInvoice,
+  confirmInvoice,
   dashboard,
   invoiceView,
   parseAndPrice,
@@ -40,8 +40,19 @@ app.post("/api/parse", async (req, res) => {
 
 app.post("/api/invoices", async (req, res) => {
   try {
-    const text = String(req.body?.text ?? "");
-    const invoice = await createInvoice(text);
+    const items = req.body?.items;
+    if (!Array.isArray(items) || items.length === 0) {
+      res.status(400).json({
+        error: "Confirm the items first. POST /api/parse, review them, then send the confirmed items.",
+      });
+      return;
+    }
+    const invoice = await confirmInvoice({
+      sourceText: String(req.body?.text ?? ""),
+      items,
+      note: req.body?.note != null ? String(req.body.note) : undefined,
+      parseMethod: req.body?.parseMethod === "llm" ? "llm" : "regex",
+    });
     const view = await invoiceView(invoice.id);
     res.status(201).json(view);
   } catch (error) {

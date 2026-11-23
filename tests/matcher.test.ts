@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { addXlm, compareXlm, toStroops } from "../src/catalogue.ts";
-import { applyPayment, statusFromTotals, summarise } from "../src/matcher.ts";
+import { addXlm, compareXlm, subtractXlm, toStroops, xlmToGhs } from "../src/catalogue.ts";
+import { applyPayment, buildLedger, invoiceBalances, statusFromTotals, summarise } from "../src/matcher.ts";
 import { assertMemo, makeMemo, MEMO_TEXT_LIMIT } from "../src/memo.ts";
 import { buildSep7PayUri } from "../src/sep7.ts";
 import type { Invoice } from "../src/types.ts";
@@ -51,6 +51,9 @@ describe("amount maths", () => {
     assert.equal(compareXlm("1.0000000", "1"), 0);
     assert.equal(compareXlm("0.9", "1"), -1);
     assert.equal(addXlm("0.4", "0.6"), "1");
+    assert.equal(subtractXlm("1", "0.4"), "0.6");
+    assert.equal(xlmToGhs("0.6", 15), 9);
+    assert.equal(xlmToGhs("1", 15), 15);
   });
 });
 
@@ -166,5 +169,50 @@ describe("memo and SEP-7", () => {
     assert.equal(query.get("amount"), "3");
     assert.equal(query.get("memo"), "SP-ABCD2345");
     assert.equal(query.get("memo_type"), "MEMO_TEXT");
+  });
+});
+
+describe("invoiceBalances and ledger", () => {
+  it("shows how much is still owed on an underpaid invoice", () => {
+    const short = invoice({ amountXlm: "1", paidXlm: "0.4", status: "underpaid" });
+    const balances = invoiceBalances(short, 15);
+    assert.equal(balances.owedXlm, "0.6");
+    assert.equal(balances.owedGhs, 9);
+    assert.equal(balances.excessXlm, "0");
+    assert.equal(balances.excessGhs, 0);
+  });
+
+  it("shows the excess on an overpaid invoice", () => {
+    const extra = invoice({ amountXlm: "1", paidXlm: "1.25", status: "overpaid" });
+    const balances = invoiceBalances(extra, 15);
+    assert.equal(balances.excessXlm, "0.25");
+    assert.equal(balances.excessGhs, 3.75);
+    assert.equal(balances.owedXlm, "0");
+  });
+
+  it("puts exceptions ahead of waiting and exact invoices", () => {
+    const unpaid = invoice({ id: "wait", memo: "SP-WAIT0001", status: "unpaid" });
+    const paid = invoice({ id: "paid", memo: "SP-PAID0001", status: "paid", paidXlm: "1" });
+    const short = invoice({ id: "short", memo: "SP-SHORT001", status: "underpaid", paidXlm: "0.4" });
+    const extra = invoice({ id: "extra", memo: "SP-OVER0001", status: "overpaid", paidXlm: "1.25" });
+    const unmatched = [{ id: "op-x", match: "unmatched" as const }];
+    const ledger = buildLedger([short, extra, unpaid, paid], unmatched);
+    assert.deepEqual(
+      ledger.exceptions.underpaid.map((item) => item.id),
+      ["short"],
+    );
+    assert.deepEqual(
+      ledger.exceptions.overpaid.map((item) => item.id),
+      ["extra"],
+    );
+    assert.equal(ledger.exceptions.unmatched.length, 1);
+    assert.deepEqual(
+      ledger.waiting.map((item) => item.id),
+      ["wait"],
+    );
+    assert.deepEqual(
+      ledger.exact.map((item) => item.id),
+      ["paid"],
+    );
   });
 });

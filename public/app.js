@@ -7,25 +7,201 @@ const preview = document.getElementById("preview");
 const invoiceDetail = document.getElementById("invoice-detail");
 const invoiceEmpty = document.getElementById("invoice-empty");
 
+let currentInvoiceId = null;
+let catalogue = [];
+let ghsPerXlm = 15;
+let draft = null;
+
 document.getElementById("sample-btn").addEventListener("click", () => {
   orderText.value = sampleOrder;
-  orderStatus.textContent = "Sample Tropi Twist order loaded. Create the invoice when you are ready.";
+  draft = null;
+  preview.hidden = true;
+  preview.innerHTML = "";
+  orderStatus.textContent = "Sample Tropi Twist order loaded. Review it before you confirm.";
 });
 
-document.getElementById("create-btn").addEventListener("click", createInvoice);
+document.getElementById("review-btn").addEventListener("click", reviewOrder);
 document.getElementById("sync-btn").addEventListener("click", () => refresh({ sync: true }));
 
-let currentInvoiceId = null;
-
-async function createInvoice() {
-  orderStatus.textContent = "Creating invoice…";
+async function reviewOrder() {
+  orderStatus.textContent = "Reading the order…";
   try {
-    const response = await api("/api/invoices", {
+    const response = await api("/api/parse", {
       method: "POST",
       body: JSON.stringify({ text: orderText.value }),
     });
+    catalogue = response.catalogue || catalogue;
+    ghsPerXlm = response.ghsPerXlm || ghsPerXlm;
+    draft = {
+      text: orderText.value,
+      note: response.parsed.note || "",
+      parseMethod: response.parsed.method,
+      items: (response.parsed.items || []).map((item) => ({
+        productId: item.productId,
+        quantity: item.quantity,
+        confidence: item.confidence,
+        flags: item.flags || [],
+      })),
+      flags: response.parsed.flags || [],
+      unknownMentions: response.parsed.unknownMentions || [],
+      needsReview: Boolean(response.parsed.needsReview),
+      error: response.parsed.ok ? "" : response.parsed.error || "Could not parse that order",
+    };
+    if (draft.items.length === 0) {
+      draft.items.push({ productId: catalogue[0]?.id || "pineapple", quantity: 1, confidence: "low", flags: ["quantity_unclear"] });
+    }
+    renderReview();
+    orderStatus.textContent = draft.needsReview
+      ? "Check the flagged items, edit if needed, then confirm."
+      : "Check the items and quantities, then confirm to create the invoice.";
+  } catch (error) {
+    orderStatus.textContent = error.message;
+  }
+}
+
+function renderReview() {
+  if (!draft) {
+    preview.hidden = true;
+    preview.innerHTML = "";
+    return;
+  }
+
+  const flags = [
+    ...draft.flags.map((flag) => flag.message),
+    ...draft.unknownMentions.map((mention) => mention.message),
+  ];
+  if (draft.error) flags.unshift(draft.error);
+  const totals = reviewTotals();
+
+  preview.hidden = false;
+  preview.innerHTML = `
+    ${flags.length ? `<div class="flag-box" role="status">${flags.map((message) => `<p>${escapeHtml(message)}</p>`).join("")}</div>` : ""}
+    <table class="review-table">
+      <thead>
+        <tr>
+          <th>Item</th>
+          <th>Qty</th>
+          <th>Line</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        ${draft.items
+          .map((item, index) => {
+            const product = findCatalogue(item.productId);
+            const line = product ? product.priceGhs * Number(item.quantity || 0) : 0;
+            const flagged = item.confidence === "low" || (item.flags || []).length;
+            return `<tr class="${flagged ? "flagged" : ""}">
+              <td>
+                <select data-item="${index}" data-field="productId">
+                  ${catalogue
+                    .map(
+                      (productOption) =>
+                        `<option value="${escapeHtml(productOption.id)}" ${productOption.id === item.productId ? "selected" : ""}>${escapeHtml(productOption.name)} — GHS ${productOption.priceGhs}</option>`,
+                    )
+                    .join("")}
+                </select>
+                ${flagged ? `<p class="flag-note">Needs a check</p>` : ""}
+              </td>
+              <td><input data-item="${index}" data-field="quantity" type="number" min="1" step="1" value="${escapeHtml(String(item.quantity))}" /></td>
+              <td>GHS ${line || "—"}</td>
+              <td><button type="button" class="secondary" data-remove="${index}">Remove</button></td>
+            </tr>`;
+          })
+          .join("")}
+      </tbody>
+    </table>
+    <div class="row">
+      <button type="button" class="secondary" id="add-item-btn">Add item</button>
+    </div>
+    <label for="review-note">Delivery note</label>
+    <input id="review-note" type="text" value="${escapeHtml(draft.note)}" />
+    <p><strong>GHS ${totals.amountGhs}</strong> at the demo rate is <strong>${totals.amountXlm} XLM</strong>.</p>
+    <div class="row">
+      <button type="button" id="confirm-btn" ${totals.ok ? "" : "disabled"}>Confirm and create invoice</button>
+    </div>
+  `;
+
+  preview.querySelectorAll("select[data-item], input[data-item]").forEach((field) => {
+    field.addEventListener("change", onDraftFieldChange);
+    field.addEventListener("input", onDraftFieldChange);
+  });
+  preview.querySelectorAll("button[data-remove]").forEach((button) => {
+    button.addEventListener("click", () => {
+      draft.items.splice(Number(button.getAttribute("data-remove")), 1);
+      renderReview();
+    });
+  });
+  document.getElementById("add-item-btn").addEventListener("click", () => {
+    draft.items.push({
+      productId: catalogue[0]?.id || "pineapple",
+      quantity: 1,
+      confidence: "high",
+      flags: [],
+    });
+    renderReview();
+  });
+  document.getElementById("review-note").addEventListener("input", (event) => {
+    draft.note = event.target.value;
+  });
+  document.getElementById("confirm-btn").addEventListener("click", confirmInvoice);
+}
+
+function onDraftFieldChange(event) {
+  const index = Number(event.target.getAttribute("data-item"));
+  const field = event.target.getAttribute("data-field");
+  if (!draft?.items[index]) return;
+  if (field === "quantity") {
+    draft.items[index].quantity = Number(event.target.value);
+    draft.items[index].confidence = "high";
+    draft.items[index].flags = [];
+  }
+  if (field === "productId") {
+    draft.items[index].productId = event.target.value;
+    draft.items[index].confidence = "high";
+    draft.items[index].flags = [];
+  }
+  renderReview();
+}
+
+function reviewTotals() {
+  let amountGhs = 0;
+  let ok = draft.items.length > 0;
+  for (const item of draft.items) {
+    const product = findCatalogue(item.productId);
+    const quantity = Number(item.quantity);
+    if (!product || !Number.isInteger(quantity) || quantity <= 0) {
+      ok = false;
+      continue;
+    }
+    amountGhs += product.priceGhs * quantity;
+  }
+  return { ok, amountGhs, amountXlm: ghsToXlm(amountGhs) };
+}
+
+async function confirmInvoice() {
+  if (!draft) return;
+  const totals = reviewTotals();
+  if (!totals.ok) {
+    orderStatus.textContent = "Fix the items and quantities before you confirm.";
+    return;
+  }
+  orderStatus.textContent = "Creating the invoice…";
+  try {
+    const response = await api("/api/invoices", {
+      method: "POST",
+      body: JSON.stringify({
+        text: draft.text,
+        items: draft.items.map((item) => ({ productId: item.productId, quantity: Number(item.quantity) })),
+        note: draft.note,
+        parseMethod: draft.parseMethod,
+      }),
+    });
     currentInvoiceId = response.invoice.id;
-    orderStatus.textContent = `Invoice ${response.invoice.memo} is ready.`;
+    draft = null;
+    preview.hidden = true;
+    preview.innerHTML = "";
+    orderStatus.textContent = `Invoice ${response.invoice.memo} is ready. Copy the WhatsApp reply into the chat.`;
     renderInvoice(response);
     await refresh();
   } catch (error) {
@@ -37,6 +213,8 @@ async function refresh(options = {}) {
   try {
     if (options.sync) await api("/api/sync", { method: "POST", body: "{}" });
     const data = await api("/api/dashboard");
+    catalogue = data.catalogue || catalogue;
+    ghsPerXlm = data.ghsPerXlm || ghsPerXlm;
     renderDashboard(data);
     if (currentInvoiceId) {
       const view = await api(`/api/invoices/${currentInvoiceId}`);
@@ -53,43 +231,25 @@ function renderDashboard(data) {
   document.getElementById("rate-pill").textContent = `${data.ghsPerXlm} GHS = 1 XLM (demo rate)`;
   const s = data.summary;
   document.getElementById("summary-counts").innerHTML = [
+    chip(s.underpaid, "underpaid", "underpaid"),
+    chip(s.overpaid, "overpaid", "overpaid"),
+    chip(s.unmatchedPayments, "unmatched", "unmatched"),
+    chip(s.unpaid, "waiting", "unpaid"),
+    chip(s.paid, "exact", "paid"),
     chip(s.invoices, "invoices"),
-    chip(s.unpaid, "unpaid"),
-    chip(s.paid, "paid"),
-    chip(s.underpaid, "underpaid"),
-    chip(s.overpaid, "overpaid"),
-    chip(s.unmatchedPayments, "unmatched"),
   ].join("");
 
-  const rows = document.getElementById("invoice-rows");
-  if (!data.invoices.length) {
-    rows.innerHTML = `<tr><td colspan="6" class="muted">No invoices yet.</td></tr>`;
-  } else {
-    rows.innerHTML = data.invoices
-      .map(
-        (invoice) => `<tr>
-          <td class="mono">${invoice.memo}</td>
-          <td>${invoice.items.map((item) => `${item.quantity} × ${item.name}`).join("<br>")}</td>
-          <td>${invoice.amountGhs} GHS<br>${invoice.amountXlm} XLM</td>
-          <td>${invoice.paidXlm} XLM</td>
-          <td><span class="badge ${invoice.status}">${invoice.status}</span></td>
-          <td><button class="secondary" data-open="${invoice.id}">Open</button></td>
-        </tr>`,
-      )
-      .join("");
-    rows.querySelectorAll("button[data-open]").forEach((button) => {
-      button.addEventListener("click", async () => {
-        currentInvoiceId = button.getAttribute("data-open");
-        renderInvoice(await api(`/api/invoices/${currentInvoiceId}`));
-      });
-    });
-  }
+  const ledger = data.ledger || { exceptions: { underpaid: [], overpaid: [], unmatched: [] }, waiting: [], exact: [] };
+  renderInvoiceRows("underpaid-rows", ledger.exceptions.underpaid, "owed");
+  renderInvoiceRows("overpaid-rows", ledger.exceptions.overpaid, "excess");
+  renderInvoiceRows("waiting-rows", ledger.waiting, "status");
+  renderInvoiceRows("exact-rows", ledger.exact, "status");
 
   const unmatched = document.getElementById("unmatched-rows");
-  if (!data.unmatchedPayments.length) {
+  if (!ledger.exceptions.unmatched.length) {
     unmatched.innerHTML = `<tr><td colspan="5" class="muted">None. Incoming payments with no matching invoice will show up here.</td></tr>`;
   } else {
-    unmatched.innerHTML = data.unmatchedPayments
+    unmatched.innerHTML = ledger.exceptions.unmatched
       .map(
         (payment) => `<tr>
           <td>${new Date(payment.createdAt).toLocaleString()}</td>
@@ -103,21 +263,89 @@ function renderDashboard(data) {
   }
 }
 
+function renderInvoiceRows(id, invoices, extra) {
+  const rows = document.getElementById(id);
+  if (!invoices.length) {
+    const empty =
+      extra === "owed"
+        ? "No underpaid invoices."
+        : extra === "excess"
+          ? "No overpaid invoices."
+          : id === "waiting-rows"
+            ? "No unpaid invoices."
+            : "No exact payments yet.";
+    rows.innerHTML = `<tr><td colspan="6" class="muted">${empty}</td></tr>`;
+    return;
+  }
+  rows.innerHTML = invoices
+    .map((invoice) => {
+      const extraCell =
+        extra === "owed"
+          ? `GHS ${formatGhs(invoice.owedGhs)}<br>${invoice.owedXlm} XLM`
+          : extra === "excess"
+            ? `GHS ${formatGhs(invoice.excessGhs)}<br>${invoice.excessXlm} XLM`
+            : `<span class="badge ${invoice.status}">${invoice.status}</span>`;
+      return `<tr>
+        <td class="mono">${invoice.memo}</td>
+        <td>${invoice.items.map((item) => `${item.quantity} × ${item.name}`).join("<br>")}</td>
+        <td>${invoice.amountGhs} GHS<br>${invoice.amountXlm} XLM</td>
+        <td>${invoice.paidXlm} XLM</td>
+        <td>${extraCell}</td>
+        <td><button class="secondary" data-open="${invoice.id}">Open</button></td>
+      </tr>`;
+    })
+    .join("");
+  rows.querySelectorAll("button[data-open]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      currentInvoiceId = button.getAttribute("data-open");
+      renderInvoice(await api(`/api/invoices/${currentInvoiceId}`));
+    });
+  });
+}
+
 function renderInvoice(view) {
   if (!view?.invoice) return;
   const invoice = view.invoice;
   invoiceEmpty.hidden = true;
   invoiceDetail.hidden = false;
+  const owed =
+    invoice.status === "underpaid"
+      ? `<p class="owed">Still owed: <strong>GHS ${formatGhs(invoice.owedGhs)}</strong> (${invoice.owedXlm} XLM).</p>`
+      : "";
+  const excess =
+    invoice.status === "overpaid"
+      ? `<p class="excess">Excess received: <strong>GHS ${formatGhs(invoice.excessGhs)}</strong> (${invoice.excessXlm} XLM).</p>`
+      : "";
   invoiceDetail.innerHTML = `
     <p><span class="badge ${invoice.status}">${invoice.status}</span> · parsed by ${invoice.parseMethod}</p>
     <ul class="item-list">
       ${invoice.items.map((item) => `<li>${item.quantity} × ${item.name} — GHS ${item.lineTotalGhs}</li>`).join("")}
     </ul>
     <p><strong>GHS ${invoice.amountGhs}</strong> at the demo rate is <strong>${invoice.amountXlm} XLM</strong>.</p>
+    ${owed}
+    ${excess}
     <p>Memo: <span class="mono">${invoice.memo}</span></p>
     ${invoice.customerNote ? `<p class="muted">Note: ${escapeHtml(invoice.customerNote)}</p>` : ""}
     <img class="qr" alt="Payment QR code" src="${view.qrDataUrl}" />
     <p class="sep7 mono">${escapeHtml(invoice.sep7)}</p>
+    <div class="copy-block">
+      <label for="whatsapp-reply">WhatsApp reply to paste back</label>
+      <textarea id="whatsapp-reply" rows="12" readonly>${escapeHtml(invoice.whatsappReply || "")}</textarea>
+      <div class="row">
+        <button type="button" id="copy-whatsapp">Copy WhatsApp reply</button>
+      </div>
+    </div>
+    ${
+      invoice.stillOwedReply
+        ? `<div class="copy-block">
+      <label for="still-owed-reply">Follow-up if still underpaid</label>
+      <textarea id="still-owed-reply" rows="10" readonly>${escapeHtml(invoice.stillOwedReply)}</textarea>
+      <div class="row">
+        <button type="button" class="secondary" id="copy-still-owed">Copy still-owed message</button>
+      </div>
+    </div>`
+        : ""
+    }
     <div class="row">
       <button type="button" class="secondary" id="copy-sep7">Copy SEP-7 link</button>
       <button type="button" id="pay-exact">Simulate exact payment</button>
@@ -126,10 +354,12 @@ function renderInvoice(view) {
     </div>
     <div id="payment-links"></div>
   `;
-  document.getElementById("copy-sep7").addEventListener("click", async () => {
-    await navigator.clipboard.writeText(invoice.sep7);
-    orderStatus.textContent = "SEP-7 link copied.";
-  });
+  document.getElementById("copy-whatsapp").addEventListener("click", () => copyText(invoice.whatsappReply, "WhatsApp reply copied."));
+  const stillOwedBtn = document.getElementById("copy-still-owed");
+  if (stillOwedBtn) {
+    stillOwedBtn.addEventListener("click", () => copyText(invoice.stillOwedReply, "Still-owed message copied."));
+  }
+  document.getElementById("copy-sep7").addEventListener("click", () => copyText(invoice.sep7, "SEP-7 link copied."));
   document.getElementById("pay-exact").addEventListener("click", () => demoPay({ memo: invoice.memo }));
   document.getElementById("pay-under").addEventListener("click", () => demoPay({ memo: invoice.memo, amount: underAmount(invoice.amountXlm) }));
   document.getElementById("pay-unmatched").addEventListener("click", () => demoPay({ amount: "0.1", omitMemo: true }));
@@ -143,6 +373,11 @@ function renderInvoice(view) {
         .join("") +
       "</ul>";
   }
+}
+
+async function copyText(value, success) {
+  await navigator.clipboard.writeText(value || "");
+  orderStatus.textContent = success;
 }
 
 async function demoPay(body) {
@@ -162,8 +397,22 @@ function underAmount(amount) {
   return (Math.round((value * 0.4 + Number.EPSILON) * 10_000_000) / 10_000_000).toString();
 }
 
-function chip(count, label) {
-  return `<span class="pill">${count} ${label}</span>`;
+function chip(count, label, tone = "") {
+  return `<span class="pill ${tone}">${count} ${label}</span>`;
+}
+
+function findCatalogue(id) {
+  return catalogue.find((product) => product.id === id);
+}
+
+function ghsToXlm(amountGhs) {
+  if (!ghsPerXlm) return "0";
+  const xlm = amountGhs / ghsPerXlm;
+  return String(Number(xlm.toFixed(7)));
+}
+
+function formatGhs(value) {
+  return Number.isInteger(Number(value)) ? String(value) : Number(value).toFixed(2);
 }
 
 function shorten(value) {

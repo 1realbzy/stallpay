@@ -95,3 +95,38 @@ th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; colo
 .item-list { margin: 0 0 12px; padding-left: 18px; }
 footer { color: var(--muted); font-size: 0.9rem; margin-top: 24px; }
 a { color: var(--leaf-dark); }
+.pill.underpaid { background: #f7e4b3; color: var(--under); }
+.pill.overpaid { background: #f3d5c5; color: var(--over); }
+.pill.unmatched { background: #f3d6e0; color: var(--unmatched); }
+.pill.unpaid { background: #ece7dc; color: var(--unpaid); }
+.pill.paid { background: #d7ecd9; color: var(--paid); }
+button:disabled { opacity: 0.55; cursor: not-allowed; }
+.flag-box {
+  background: #f7e4b3;
+  border: 1px solid #e3c56a;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 12px 0;
+}
+.flag-box p { margin: 0 0 6px; }
+.flag-box p:last-child { margin: 0; }
+.flag-note { margin: 6px 0 0; font-size: 0.8rem; color: var(--under); }
+.review-table select, .review-table input, #review-note {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  background: #fff;
+}
+.review-table input[type="number"] { width: 5rem; }
+tr.flagged td { background: #fff6df; }
+.copy-block { margin: 16px 0; }
+.copy-block textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  background: #f3eee3;
+}
+.owed { color: var(--under); }
+.excess { color: var(--over); }
+.ledger h3 { margin-top: 22px; }
