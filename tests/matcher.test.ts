@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { addXlm, compareXlm, toStroops } from "../src/catalogue.ts";
+import { applyPayment, statusFromTotals, summarise } from "../src/matcher.ts";
+import { assertMemo, makeMemo, MEMO_TEXT_LIMIT } from "../src/memo.ts";
+import { buildSep7PayUri } from "../src/sep7.ts";
+import type { Invoice } from "../src/types.ts";
+
+const MERCHANT = "G".padEnd(56, "A");
+const BUYER = "G".padEnd(56, "B");
+
+function invoice(overrides: Partial<Invoice> = {}): Invoice {
+  return {
+    id: "inv-1",
+    memo: "SP-ABCD2345",
+    createdAt: "2026-11-23T00:00:00.000Z",
+    sourceText: "1 mango",
+    customerNote: "",
+    items: [],
+    amountGhs: 15,
+    amountXlm: "1",
+    asset: "XLM",
+    status: "unpaid",
+    paidXlm: "0",
+    paymentIds: [],
+    sep7: "web+stellar:pay?destination=GTEST",
+    parseMethod: "regex",
+    ...overrides,
+  };
+}
+
+function incoming(overrides: Partial<Parameters<typeof applyPayment>[2]> = {}) {
+  return {
+    id: "op-1",
+    pagingToken: "1",
+    transactionHash: "abc",
+    from: BUYER,
+    to: MERCHANT,
+    amount: "1",
+    asset: "XLM",
+    memo: "SP-ABCD2345",
+    createdAt: "2026-11-23T00:00:01.000Z",
+    ...overrides,
+  };
+}
+
+describe("amount maths", () => {
+  it("compares XLM values in stroops", () => {
+    assert.equal(toStroops("1"), 10_000_000n);
+    assert.equal(toStroops("1.5"), 15_000_000n);
+    assert.equal(compareXlm("1.0000000", "1"), 0);
+    assert.equal(compareXlm("0.9", "1"), -1);
+    assert.equal(addXlm("0.4", "0.6"), "1");
+  });
+});
+
+describe("statusFromTotals", () => {
+  it("flags unpaid, paid, underpaid and overpaid", () => {
+    assert.equal(statusFromTotals("3", "0"), "unpaid");
+    assert.equal(statusFromTotals("3", "3"), "paid");
+    assert.equal(statusFromTotals("3", "2.5"), "underpaid");
+    assert.equal(statusFromTotals("3", "3.1"), "overpaid");
+  });
+});
+
+describe("applyPayment", () => {
+  it("marks an exact memo and amount as paid", () => {
+    const result = applyPayment([invoice()], [], incoming(), MERCHANT);
+    assert.equal(result.invoice?.status, "paid");
+    assert.equal(result.invoice?.paidXlm, "1");
+    assert.equal(result.payment.match, "paid");
+    assert.equal(result.payment.invoiceId, "inv-1");
+  });
+
+  it("flags an underpayment and then a top-up as paid", () => {
+    const first = applyPayment([invoice({ amountXlm: "1" })], [], incoming({ amount: "0.4" }), MERCHANT);
+    assert.equal(first.invoice?.status, "underpaid");
+    const second = applyPayment(
+      first.invoices,
+      [first.payment],
+      incoming({ id: "op-2", amount: "0.6", transactionHash: "def" }),
+      MERCHANT,
+    );
+    assert.equal(second.invoice?.status, "paid");
+    assert.equal(second.invoice?.paidXlm, "1");
+    assert.deepEqual(second.invoice?.paymentIds, ["op-1", "op-2"]);
+  });
+
+  it("flags an overpayment", () => {
+    const result = applyPayment([invoice({ amountXlm: "1" })], [], incoming({ amount: "1.25" }), MERCHANT);
+    assert.equal(result.payment.match, "overpaid");
+    assert.equal(result.invoice?.status, "overpaid");
+  });
+
+  it("leaves unknown or missing memos unmatched", () => {
+    const missing = applyPayment([invoice()], [], incoming({ memo: null }), MERCHANT);
+    assert.equal(missing.payment.match, "unmatched");
+    assert.equal(missing.invoice, null);
+    assert.equal(missing.invoices[0].status, "unpaid");
+
+    const unknown = applyPayment([invoice()], [], incoming({ memo: "SP-UNKNOWN1" }), MERCHANT);
+    assert.equal(unknown.payment.match, "unmatched");
+  });
+
+  it("does not apply outgoing or non-XLM payments to an invoice", () => {
+    const outgoing = applyPayment(
+      [invoice()],
+      [],
+      incoming({ from: MERCHANT, to: BUYER }),
+      MERCHANT,
+    );
+    assert.equal(outgoing.payment.match, "unmatched");
+
+    const usdc = applyPayment(
+      [invoice()],
+      [],
+      incoming({ asset: "USDC:GISSUER" }),
+      MERCHANT,
+    );
+    assert.equal(usdc.payment.match, "unmatched");
+    assert.equal(usdc.invoices[0].status, "unpaid");
+  });
+
+  it("is idempotent for the same Horizon operation id", () => {
+    const first = applyPayment([invoice()], [], incoming(), MERCHANT);
+    const second = applyPayment(first.invoices, [first.payment], incoming(), MERCHANT);
+    assert.equal(second.invoice?.paidXlm, "1");
+    assert.equal(second.invoices[0].paymentIds.length, 1);
+  });
+
+  it("summarises invoice and unmatched counts", () => {
+    const paid = applyPayment([invoice()], [], incoming(), MERCHANT);
+    const withUnmatched = applyPayment(
+      paid.invoices,
+      [paid.payment],
+      incoming({ id: "op-x", memo: null, amount: "0.1" }),
+      MERCHANT,
+    );
+    const summary = summarise(withUnmatched.invoices, [paid.payment, withUnmatched.payment]);
+    assert.equal(summary.paid, 1);
+    assert.equal(summary.unmatchedPayments, 1);
+  });
+});
+
+describe("memo and SEP-7", () => {
+  it("allocates unique short MEMO_TEXT values", () => {
+    const memos = new Set<string>();
+    for (let i = 0; i < 20; i += 1) memos.add(makeMemo(memos));
+    assert.equal(memos.size, 20);
+    for (const memo of memos) {
+      assertMemo(memo);
+      assert.ok(Buffer.byteLength(memo, "utf8") <= MEMO_TEXT_LIMIT);
+      assert.match(memo, /^SP-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/);
+    }
+  });
+
+  it("builds a SEP-7 pay URI with destination, amount and memo", () => {
+    const uri = buildSep7PayUri({
+      destination: MERCHANT,
+      amount: "3",
+      memo: "SP-ABCD2345",
+    });
+    assert.ok(uri.startsWith("web+stellar:pay?"));
+    const query = new URLSearchParams(uri.slice("web+stellar:pay?".length));
+    assert.equal(query.get("destination"), MERCHANT);
+    assert.equal(query.get("amount"), "3");
+    assert.equal(query.get("memo"), "SP-ABCD2345");
+    assert.equal(query.get("memo_type"), "MEMO_TEXT");
+  });
+});

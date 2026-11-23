@@ -1,0 +1,118 @@
+import express from "express";
+import path from "node:path";
+import { config, requireSecrets } from "./config.ts";
+import {
+  createInvoice,
+  dashboard,
+  invoiceView,
+  parseAndPrice,
+  simulateBuyerPayment,
+  syncPayments,
+} from "./invoices.ts";
+import { ROOT_DIR } from "./config.ts";
+
+requireSecrets();
+
+const app = express();
+app.use(express.json({ limit: "32kb" }));
+app.use(express.static(path.join(ROOT_DIR, "public")));
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, network: "testnet", name: "StallPay" });
+});
+
+app.get("/api/dashboard", async (_req, res) => {
+  try {
+    res.json(await dashboard());
+  } catch (error) {
+    res.status(500).json({ error: messageOf(error) });
+  }
+});
+
+app.post("/api/parse", async (req, res) => {
+  try {
+    const text = String(req.body?.text ?? "");
+    res.json(await parseAndPrice(text));
+  } catch (error) {
+    res.status(400).json({ error: messageOf(error) });
+  }
+});
+
+app.post("/api/invoices", async (req, res) => {
+  try {
+    const text = String(req.body?.text ?? "");
+    const invoice = await createInvoice(text);
+    const view = await invoiceView(invoice.id);
+    res.status(201).json(view);
+  } catch (error) {
+    res.status(400).json({ error: messageOf(error) });
+  }
+});
+
+app.get("/api/invoices/:id", async (req, res) => {
+  try {
+    const view = await invoiceView(req.params.id);
+    if (!view) {
+      res.status(404).json({ error: "Invoice not found" });
+      return;
+    }
+    res.json(view);
+  } catch (error) {
+    res.status(500).json({ error: messageOf(error) });
+  }
+});
+
+app.post("/api/sync", async (_req, res) => {
+  try {
+    res.json(await syncPayments());
+  } catch (error) {
+    res.status(500).json({ error: messageOf(error) });
+  }
+});
+
+app.post("/api/demo-pay", async (req, res) => {
+  try {
+    const result = await simulateBuyerPayment({
+      memo: req.body?.memo ? String(req.body.memo) : undefined,
+      amount: req.body?.amount ? String(req.body.amount) : undefined,
+      omitMemo: Boolean(req.body?.omitMemo),
+    });
+    // Give Horizon a moment, then sync so the UI can refresh in one step.
+    await wait(2000);
+    const synced = await syncPayments();
+    res.json({ payment: result, sync: synced.summary });
+  } catch (error) {
+    res.status(400).json({ error: messageOf(error) });
+  }
+});
+
+const server = app.listen(config.port, () => {
+  console.log(`StallPay running on http://localhost:${config.port} (Stellar Testnet)`);
+});
+
+let polling = false;
+const timer = setInterval(() => {
+  if (polling) return;
+  polling = true;
+  syncPayments()
+    .catch((error) => console.error("Horizon poll failed:", messageOf(error)))
+    .finally(() => {
+      polling = false;
+    });
+}, config.pollMs);
+
+function shutdown() {
+  clearInterval(timer);
+  server.close(() => process.exit(0));
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : "Unexpected error";
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

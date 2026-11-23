@@ -1,0 +1,33 @@
+{
+  "name": "stallpay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "StallPay — WhatsApp-order invoices and Stellar Testnet payment reconciliation for small Accra shops. Built by Herbert Bempong.",
+  "author": "Herbert Bempong <bempongherbert@gmail.com>",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "setup": "tsx scripts/setup.ts",
+    "pay": "tsx scripts/pay.ts",
+    "sync": "tsx scripts/sync.ts",
+    "demo": "tsx scripts/demo.ts",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^14.4.0",
+    "dotenv": "^16.6.1",
+    "express": "^5.1.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/node": "^24.7.2",
+    "@types/qrcode": "^1.5.5",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}
