@@ -1,4 +1,5 @@
 import {
+  Account,
   Asset,
   Horizon,
   Keypair,
@@ -8,7 +9,9 @@ import {
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
 import { config, requireSecrets } from "./config.ts";
+import { buildSep7PayUri, buildSep7TxUri } from "./sep7.ts";
 import type { MatchInput } from "./matcher.ts";
+import type { RefundPlan } from "./types.ts";
 
 export const TESTNET_EXPLORER = "https://stellar.expert/explorer/testnet";
 
@@ -173,4 +176,81 @@ function isNotFound(error: unknown): boolean {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function loadSequenceNumber(publicKey: string): Promise<string> {
+  const account = await horizon().loadAccount(publicKey);
+  return account.sequenceNumber();
+}
+
+export function buildUnsignedRefund(options: {
+  sourcePublicKey: string;
+  sequence: string;
+  destination: string;
+  amount: string;
+  memo: string;
+  networkPassphrase?: string;
+}): RefundPlan {
+  const passphrase = options.networkPassphrase || config.networkPassphrase || Networks.TESTNET;
+  const account = new Account(options.sourcePublicKey, options.sequence);
+  const tx = new TransactionBuilder(account, {
+    fee: "100000",
+    networkPassphrase: passphrase,
+  })
+    .addOperation(
+      Operation.payment({
+        destination: options.destination,
+        asset: Asset.native(),
+        amount: options.amount,
+      }),
+    )
+    .addMemo(Memo.text(options.memo))
+    .setTimeout(60 * 60 * 24 * 7)
+    .build();
+
+  if (tx.signatures.length > 0) {
+    throw new Error("Refund transaction must stay unsigned");
+  }
+
+  const xdr = tx.toXDR();
+  return {
+    amountXlm: options.amount,
+    destination: options.destination,
+    memo: options.memo,
+    xdr,
+    sep7Tx: buildSep7TxUri({ xdr, networkPassphrase: passphrase }),
+    sep7Pay: buildSep7PayUri({
+      destination: options.destination,
+      amount: options.amount,
+      memo: options.memo,
+    }),
+    note: "Unsigned refund prepared for seller review. StallPay does not sign or submit this transaction.",
+  };
+}
+
+export async function prepareRefundPlan(options: {
+  sourcePublicKey: string;
+  destination: string;
+  amount: string;
+  memo: string;
+}): Promise<RefundPlan> {
+  try {
+    const sequence = await loadSequenceNumber(options.sourcePublicKey);
+    return buildUnsignedRefund({ ...options, sequence });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Could not load the merchant sequence";
+    return {
+      amountXlm: options.amount,
+      destination: options.destination,
+      memo: options.memo,
+      xdr: null,
+      sep7Tx: null,
+      sep7Pay: buildSep7PayUri({
+        destination: options.destination,
+        amount: options.amount,
+        memo: options.memo,
+      }),
+      note: `Unsigned XDR could not be built (${message}). The refund amount and destination are listed so the seller can review them. StallPay will not submit a refund.`,
+    };
+  }
 }

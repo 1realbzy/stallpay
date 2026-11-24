@@ -12,9 +12,10 @@
         <p class="eyebrow">Herbert Bempong · Accra · Stellar Testnet</p>
         <h1>StallPay</h1>
         <p class="lede">
-          An exception ledger for informal Ghana chat orders. Paste a WhatsApp
-          juice order, confirm the items, send a Stellar payment request, and
-          see what is still owed, overpaid, or unmatched.
+          An exception ledger for informal Ghana chat orders, watched by a
+          local agent loop. The agent drafts reminders, prepares unsigned
+          refunds, and suggests matches. The seller approves every message
+          and every money movement. Nothing is sent or submitted automatically.
         </p>
       </div>
       <div class="pill-stack">
@@ -40,12 +41,12 @@
         <div>
           <h2>Exception ledger</h2>
           <p class="muted">
-            Exceptions sit at the top: underpaid, overpaid, and unmatched.
-            Invoices waiting for payment and exact matches follow.
+            This ledger is the agent's to-do list. Exceptions sit at the top:
+            underpaid, overpaid, and unmatched. Waiting and exact invoices follow.
           </p>
         </div>
         <div class="row">
-          <button type="button" class="secondary" id="sync-btn">Sync Horizon now</button>
+          <button type="button" class="secondary" id="sync-btn">Sync Horizon and run agent</button>
         </div>
       </div>
 
@@ -139,6 +140,68 @@
           </thead>
           <tbody id="exact-rows">
             <tr><td colspan="6" class="muted">No exact payments yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="grid">
+      <section class="card" id="approval-card">
+        <h2>Pending approval</h2>
+        <p class="muted">The agent queues work here. Approve or reject each proposal. Messages are only drafts to copy. Refunds stay unsigned.</p>
+        <div id="approval-list">
+          <p class="muted">No proposals waiting.</p>
+        </div>
+      </section>
+
+      <section class="card" id="policy-card">
+        <h2>Agent policy</h2>
+        <form id="policy-form">
+          <label for="chase-delay">Re-chase delay</label>
+          <select id="chase-delay">
+            <option value="2000">2 seconds (demo)</option>
+            <option value="10000">10 seconds (demo)</option>
+            <option value="3600000">1 hour</option>
+            <option value="86400000" selected>24 hours</option>
+            <option value="172800000">48 hours</option>
+          </select>
+          <label for="max-chases">Max auto-chases per invoice</label>
+          <input id="max-chases" type="number" min="0" max="20" step="1" value="3" />
+          <label class="check">
+            <input id="message-approval" type="checkbox" checked />
+            Require approval before a message draft is marked ready to copy
+          </label>
+          <label class="check">
+            <input id="money-approval" type="checkbox" checked disabled />
+            Require approval for refunds (always on; cannot be turned off)
+          </label>
+          <div class="row">
+            <button type="submit">Save policy</button>
+          </div>
+          <p class="status" id="policy-status"></p>
+        </form>
+      </section>
+    </div>
+
+    <section class="card" id="activity-card">
+      <div class="row spread">
+        <div>
+          <h2>Agent activity</h2>
+          <p class="muted" id="agent-last-run">The decision log records every observation, decision, reason and outcome.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Observed</th>
+              <th>Decision</th>
+              <th>Outcome</th>
+            </tr>
+          </thead>
+          <tbody id="activity-rows">
+            <tr><td colspan="4" class="muted">No agent decisions yet. Sync Horizon or wait for the background loop.</td></tr>
           </tbody>
         </table>
       </div>

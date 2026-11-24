@@ -4,7 +4,7 @@ StallPay turns a WhatsApp-style juice order into a Stellar Testnet invoice, then
 
 It is a starter for the Stellar Buildathon 2026 (Ghana chapter), built by Herbert Bempong in Accra. It is a Testnet prototype. It is not a live shop integration and it has no users.
 
-The shop in the demo is Tropi Twist: bottled juice at GHS 15, ordered over WhatsApp. The product is an exception ledger for informal Ghana chat orders: exact, underpaid (how much is still owed, in GHS and XLM), overpaid (the excess), or unmatched.
+The shop in the demo is Tropi Twist: bottled juice at GHS 15, ordered over WhatsApp. The product is an exception ledger for informal Ghana chat orders: exact, underpaid (how much is still owed, in GHS and XLM), overpaid (the excess), or unmatched. A local agent loop watches that ledger, decides what to do next, and queues the work for the seller.
 
 ## What it does
 
@@ -16,6 +16,13 @@ The shop in the demo is Tropi Twist: bottled juice at GHS 15, ordered over Whats
 - Funds a merchant and a buyer account on Testnet with Friendbot.
 - Lets you simulate a buyer payment with `npm run pay` or a labelled button in the dashboard.
 - Watches Horizon and updates the exception ledger: exact, underpaid (with a still-owed follow-up message), overpaid, or unmatched.
+- Runs a background agent loop (and `npm run agent` for a one-shot). The decide step uses deterministic rules first, with optional LLM wording if a key is set.
+- For a short payment, drafts a reminder and schedules a re-chase after a seller-set delay (24 hours by default; the demo can use seconds).
+- For an overpayment, prepares an unsigned refund transaction (XDR and SEP-7). It never signs or submits it.
+- For an unmatched payment, ranks likely invoices by amount, time and sender history, with a stated reason.
+- For a payment in full, marks the invoice settled once approved and drafts a thank-you receipt.
+- Puts every agent action in a pending-approval queue. Approval is required for messages by default, and cannot be turned off for money. Nothing is sent or submitted automatically.
+- Records every observation, decision, reason and outcome in an activity feed.
 
 The full design, risks and Build Week plan are in [SPEC.md](./SPEC.md).
 
@@ -32,6 +39,7 @@ cp .env.example .env
 npm run setup
 npm test
 npm run demo
+npm run agent
 npm start
 ```
 
@@ -56,9 +64,16 @@ npm run pay -- --omit-memo --amount 0.1
 
 # Pull new payments from Horizon
 npm run sync
+
+# Run one agent cycle (sync Horizon, decide, queue proposals)
+npm run agent
 ```
 
-The dashboard can do the same three demo payments so you do not need two browsers on stage.
+The dashboard can do the same demo payments so you do not need two browsers on stage. The exception ledger is the agent's to-do list; pending proposals appear in the approval queue.
+
+## Why this is an agent
+
+The loop is not just a status badge. It observes new Testnet payments, decides an action for each exception, can plan a later re-chase, prepares an unsigned refund, and keeps a decision log. The seller stays in the loop: the agent never sends a WhatsApp message and never submits a refund by itself.
 
 ## Sample order
 

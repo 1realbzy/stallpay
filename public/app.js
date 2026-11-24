@@ -22,6 +22,7 @@ document.getElementById("sample-btn").addEventListener("click", () => {
 
 document.getElementById("review-btn").addEventListener("click", reviewOrder);
 document.getElementById("sync-btn").addEventListener("click", () => refresh({ sync: true }));
+document.getElementById("policy-form").addEventListener("submit", savePolicy);
 
 async function reviewOrder() {
   orderStatus.textContent = "Reading the order…";
@@ -240,6 +241,7 @@ function renderDashboard(data) {
   ].join("");
 
   const ledger = data.ledger || { exceptions: { underpaid: [], overpaid: [], unmatched: [] }, waiting: [], exact: [] };
+  renderAgent(data.agent);
   renderInvoiceRows("underpaid-rows", ledger.exceptions.underpaid, "owed");
   renderInvoiceRows("overpaid-rows", ledger.exceptions.overpaid, "excess");
   renderInvoiceRows("waiting-rows", ledger.waiting, "status");
@@ -254,7 +256,7 @@ function renderDashboard(data) {
         (payment) => `<tr>
           <td>${new Date(payment.createdAt).toLocaleString()}</td>
           <td class="mono">${shorten(payment.from)}</td>
-          <td>${payment.amount} ${payment.asset}</td>
+          <td>${payment.amount} ${payment.asset}${todoLabel(payment.agentTodos)}</td>
           <td class="mono">${payment.memo || "—"}</td>
           <td><a href="${payment.explorerUrl}" target="_blank" rel="noreferrer">View</a></td>
         </tr>`,
@@ -286,7 +288,7 @@ function renderInvoiceRows(id, invoices, extra) {
             ? `GHS ${formatGhs(invoice.excessGhs)}<br>${invoice.excessXlm} XLM`
             : `<span class="badge ${invoice.status}">${invoice.status}</span>`;
       return `<tr>
-        <td class="mono">${invoice.memo}</td>
+        <td class="mono">${invoice.memo}${todoLabel(invoice.agentTodos)}</td>
         <td>${invoice.items.map((item) => `${item.quantity} × ${item.name}`).join("<br>")}</td>
         <td>${invoice.amountGhs} GHS<br>${invoice.amountXlm} XLM</td>
         <td>${invoice.paidXlm} XLM</td>
@@ -353,6 +355,7 @@ function renderInvoice(view) {
       <button type="button" class="secondary" id="pay-unmatched">Simulate unmatched payment</button>
     </div>
     <div id="payment-links"></div>
+    <div id="invoice-proposals">${(view.proposals || []).map(proposalCard).join("")}</div>
   `;
   document.getElementById("copy-whatsapp").addEventListener("click", () => copyText(invoice.whatsappReply, "WhatsApp reply copied."));
   const stillOwedBtn = document.getElementById("copy-still-owed");
@@ -436,6 +439,134 @@ async function api(url, options = {}) {
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Request failed");
   return data;
+}
+
+
+function renderAgent(agent) {
+  if (!agent) return;
+  const lastRun = document.getElementById("agent-last-run");
+  lastRun.textContent = agent.lastRunAt
+    ? `Last agent run ${new Date(agent.lastRunAt).toLocaleString()}. Every observation, decision, reason and outcome is recorded below.`
+    : "The decision log records every observation, decision, reason and outcome.";
+
+  const delay = document.getElementById("chase-delay");
+  const delayValue = String(agent.policy.chaseDelayMs);
+  if (![...delay.options].some((option) => option.value === delayValue)) {
+    delay.insertAdjacentHTML("beforeend", `<option value="${delayValue}">${Math.round(agent.policy.chaseDelayMs / 1000)} seconds</option>`);
+  }
+  delay.value = delayValue;
+  document.getElementById("max-chases").value = agent.policy.maxAutoChases;
+  document.getElementById("message-approval").checked = agent.policy.requireApprovalForMessages;
+  document.getElementById("money-approval").checked = true;
+
+  const list = document.getElementById("approval-list");
+  if (!agent.pending.length) {
+    list.innerHTML = `<p class="muted">No proposals waiting.</p>`;
+  } else {
+    list.innerHTML = agent.pending.map((proposal) => proposalCard(proposal, true)).join("");
+    list.querySelectorAll("[data-approve]").forEach((button) => {
+      button.addEventListener("click", () => reviewProposal(button.getAttribute("data-approve"), "approve"));
+    });
+    list.querySelectorAll("[data-reject]").forEach((button) => {
+      button.addEventListener("click", () => reviewProposal(button.getAttribute("data-reject"), "reject"));
+    });
+  }
+
+  const rows = document.getElementById("activity-rows");
+  if (!agent.decisions.length) {
+    rows.innerHTML = `<tr><td colspan="4" class="muted">No agent decisions yet. Sync Horizon or wait for the background loop.</td></tr>`;
+  } else {
+    rows.innerHTML = agent.decisions
+      .map(
+        (entry) => `<tr>
+          <td>${new Date(entry.at).toLocaleString()}</td>
+          <td>${escapeHtml(entry.observation.summary)}</td>
+          <td><span class="badge ${badgeFor(entry.decision.action)}">${escapeHtml(entry.decision.action)}</span><br>${escapeHtml(entry.decision.reason)}</td>
+          <td>${escapeHtml(entry.outcome.status)}: ${escapeHtml(entry.outcome.detail)}</td>
+        </tr>`,
+      )
+      .join("");
+  }
+}
+
+function proposalCard(proposal, actionable = false) {
+  const actions = actionable
+    ? `<div class="row">
+        <button type="button" data-approve="${proposal.id}">Approve</button>
+        <button type="button" class="secondary" data-reject="${proposal.id}">Reject</button>
+      </div>`
+    : `<p class="muted">Status: ${escapeHtml(proposal.status)}</p>`;
+  const body = [
+    `<p>${escapeHtml(proposal.reason)}</p>`,
+    proposal.message ? `<label>Draft message</label><textarea rows="8" readonly>${escapeHtml(proposal.message)}</textarea>` : "",
+    proposal.refund
+      ? `<p>Refund ${escapeHtml(proposal.refund.amountXlm)} XLM to <span class="mono">${escapeHtml(proposal.refund.destination)}</span>. Memo ${escapeHtml(proposal.refund.memo)}.</p>
+         <p class="muted">${escapeHtml(proposal.refund.note)}</p>
+         ${proposal.refund.sep7Tx ? `<p class="sep7 mono">${escapeHtml(proposal.refund.sep7Tx)}</p>` : ""}
+         ${proposal.refund.xdr ? `<p class="label">Unsigned XDR</p><pre class="xdr">${escapeHtml(proposal.refund.xdr)}</pre>` : ""}`
+      : "",
+    proposal.matches?.length
+      ? `<ol>${proposal.matches.map((match) => `<li><span class="mono">${escapeHtml(match.memo)}</span> (score ${match.score}): ${escapeHtml(match.reason)}</li>`).join("")}</ol>`
+      : "",
+  ].join("");
+  return `<article class="proposal">
+    <h3>${escapeHtml(labelForProposal(proposal.type))} · <span class="badge ${proposal.status}">${escapeHtml(proposal.status)}</span></h3>
+    ${body}
+    ${actions}
+  </article>`;
+}
+
+function todoLabel(todos) {
+  if (!todos?.length) return "";
+  return todos.map((todo) => `<span class="todo">${escapeHtml(labelForProposal(todo.type))} · ${escapeHtml(todo.status)}</span>`).join("");
+}
+
+function labelForProposal(type) {
+  if (type === "draft_reminder") return "Reminder";
+  if (type === "propose_refund") return "Unsigned refund";
+  if (type === "suggest_match") return "Suggested match";
+  if (type === "draft_receipt") return "Thank-you receipt";
+  return type;
+}
+
+function badgeFor(action) {
+  if (action === "draft_reminder") return "underpaid";
+  if (action === "propose_refund") return "overpaid";
+  if (action === "suggest_match") return "unmatched";
+  if (action === "draft_receipt") return "paid";
+  return "unpaid";
+}
+
+async function reviewProposal(id, action) {
+  orderStatus.textContent = action === "approve" ? "Approving proposal…" : "Rejecting proposal…";
+  try {
+    await api(`/api/agent/proposals/${id}/${action}`, { method: "POST", body: "{}" });
+    orderStatus.textContent = action === "approve" ? "Proposal approved. Nothing was sent or submitted automatically." : "Proposal rejected.";
+    await refresh();
+  } catch (error) {
+    orderStatus.textContent = error.message;
+  }
+}
+
+async function savePolicy(event) {
+  event.preventDefault();
+  const status = document.getElementById("policy-status");
+  status.textContent = "Saving policy…";
+  try {
+    await api("/api/agent/policy", {
+      method: "POST",
+      body: JSON.stringify({
+        chaseDelayMs: Number(document.getElementById("chase-delay").value),
+        maxAutoChases: Number(document.getElementById("max-chases").value),
+        requireApprovalForMessages: document.getElementById("message-approval").checked,
+        requireApprovalForMoney: true,
+      }),
+    });
+    status.textContent = "Policy saved. Refund approval stays on.";
+    await refresh();
+  } catch (error) {
+    status.textContent = error.message;
+  }
 }
 
 refresh();

@@ -2,6 +2,12 @@ import express from "express";
 import path from "node:path";
 import { config, requireSecrets } from "./config.ts";
 import {
+  approveProposal,
+  rejectProposal,
+  runAgentOnce,
+  updatePolicy,
+} from "./agent.ts";
+import {
   confirmInvoice,
   dashboard,
   invoiceView,
@@ -75,9 +81,60 @@ app.get("/api/invoices/:id", async (req, res) => {
 
 app.post("/api/sync", async (_req, res) => {
   try {
-    res.json(await syncPayments());
+    const sync = await syncPayments();
+    const agent = await runAgentOnce();
+    res.json({ ...sync, agent: { proposed: agent.proposed, noops: agent.noops, ranAt: agent.ranAt } });
   } catch (error) {
     res.status(500).json({ error: messageOf(error) });
+  }
+});
+
+app.post("/api/agent/run", async (_req, res) => {
+  try {
+    const sync = await syncPayments();
+    const agent = await runAgentOnce();
+    res.json({ sync: sync.summary, agent });
+  } catch (error) {
+    res.status(500).json({ error: messageOf(error) });
+  }
+});
+
+app.post("/api/agent/policy", async (req, res) => {
+  try {
+    const policy = await updatePolicy({
+      enabled: req.body?.enabled,
+      requireApprovalForMessages: req.body?.requireApprovalForMessages,
+      requireApprovalForMoney: true,
+      maxAutoChases: req.body?.maxAutoChases != null ? Number(req.body.maxAutoChases) : undefined,
+      chaseDelayMs: req.body?.chaseDelayMs != null ? Number(req.body.chaseDelayMs) : undefined,
+    });
+    res.json({ policy });
+  } catch (error) {
+    res.status(400).json({ error: messageOf(error) });
+  }
+});
+
+app.post("/api/agent/proposals/:id/approve", async (req, res) => {
+  try {
+    const proposal = await approveProposal(req.params.id, {
+      chosenInvoiceId: req.body?.chosenInvoiceId ? String(req.body.chosenInvoiceId) : undefined,
+    });
+    let followUp = null;
+    if (proposal.type === "suggest_match") {
+      followUp = await runAgentOnce();
+    }
+    res.json({ proposal, followUp: followUp ? { proposed: followUp.proposed, ranAt: followUp.ranAt } : null });
+  } catch (error) {
+    res.status(400).json({ error: messageOf(error) });
+  }
+});
+
+app.post("/api/agent/proposals/:id/reject", async (req, res) => {
+  try {
+    const proposal = await rejectProposal(req.params.id, req.body?.reason ? String(req.body.reason) : "");
+    res.json({ proposal });
+  } catch (error) {
+    res.status(400).json({ error: messageOf(error) });
   }
 });
 
@@ -91,7 +148,8 @@ app.post("/api/demo-pay", async (req, res) => {
     // Give Horizon a moment, then sync so the UI can refresh in one step.
     await wait(2000);
     const synced = await syncPayments();
-    res.json({ payment: result, sync: synced.summary });
+    const agent = await runAgentOnce();
+    res.json({ payment: result, sync: synced.summary, agent: { proposed: agent.proposed, ranAt: agent.ranAt } });
   } catch (error) {
     res.status(400).json({ error: messageOf(error) });
   }
@@ -106,7 +164,8 @@ const timer = setInterval(() => {
   if (polling) return;
   polling = true;
   syncPayments()
-    .catch((error) => console.error("Horizon poll failed:", messageOf(error)))
+    .then(() => runAgentOnce())
+    .catch((error) => console.error("Horizon poll or agent loop failed:", messageOf(error)))
     .finally(() => {
       polling = false;
     });

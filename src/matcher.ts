@@ -145,3 +145,40 @@ export function buildLedger<TInvoice extends { status: InvoiceStatus }, TPayment
     exact: invoices.filter((invoice) => invoice.status === "paid"),
   };
 }
+
+export function linkPaymentToInvoice(
+  invoices: Invoice[],
+  payments: IncomingPayment[],
+  paymentId: string,
+  invoiceId: string,
+): { invoices: Invoice[]; payments: IncomingPayment[]; invoice: Invoice; payment: IncomingPayment } {
+  const payment = payments.find((item) => item.id === paymentId);
+  if (!payment) throw new Error("Payment not found");
+  if (payment.match !== "unmatched" || payment.invoiceId) {
+    throw new Error("Only unmatched payments can be linked to an invoice");
+  }
+  if (payment.asset !== "XLM") {
+    throw new Error("This MVP can only link native XLM payments");
+  }
+
+  const nextInvoices = invoices.map((invoice) => ({ ...invoice, paymentIds: [...invoice.paymentIds] }));
+  const invoice = nextInvoices.find((item) => item.id === invoiceId);
+  if (!invoice) throw new Error("Invoice not found");
+
+  invoice.paymentIds.push(payment.id);
+  invoice.paidXlm = addXlm(invoice.paidXlm, payment.amount);
+  invoice.status = statusFromTotals(invoice.amountXlm, invoice.paidXlm);
+  invoice.settledAt = invoice.status === "paid" ? invoice.settledAt : null;
+
+  const nextPayments = payments.map((item) =>
+    item.id === payment.id
+      ? {
+          ...item,
+          match: (invoice.status === "unpaid" ? "unmatched" : invoice.status) as IncomingPayment["match"],
+          invoiceId: invoice.id,
+        }
+      : item,
+  );
+  const linked = nextPayments.find((item) => item.id === payment.id)!;
+  return { invoices: nextInvoices, payments: nextPayments, invoice, payment: linked };
+}

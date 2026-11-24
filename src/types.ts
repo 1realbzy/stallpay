@@ -24,6 +24,7 @@ export type Invoice = {
   paymentIds: string[];
   sep7: string;
   parseMethod: "regex" | "llm";
+  settledAt?: string | null;
 };
 
 export type IncomingPayment = {
@@ -44,4 +45,92 @@ export type StoreData = {
   invoices: Invoice[];
   payments: IncomingPayment[];
   cursor: string;
+  policy: AgentPolicy;
+  proposals: AgentProposal[];
+  decisions: AgentDecisionLog[];
+  agentLastRunAt?: string;
+};
+
+export type AgentPolicy = {
+  enabled: boolean;
+  requireApprovalForMessages: boolean;
+  requireApprovalForMoney: true;
+  maxAutoChases: number;
+  chaseDelayMs: number;
+};
+
+export type AgentActionType =
+  | "draft_reminder"
+  | "propose_refund"
+  | "suggest_match"
+  | "draft_receipt"
+  | "noop";
+
+export type AgentProposalStatus = "pending" | "approved" | "rejected" | "cancelled";
+
+export type AgentProposalKind = "message" | "money" | "record";
+
+export type RankedMatch = {
+  invoiceId: string;
+  memo: string;
+  score: number;
+  reason: string;
+  amountXlm: string;
+  status: InvoiceStatus;
+};
+
+export type RefundPlan = {
+  amountXlm: string;
+  destination: string;
+  memo: string;
+  xdr: string | null;
+  sep7Tx: string | null;
+  sep7Pay: string | null;
+  note: string;
+};
+
+export type AgentProposal = {
+  id: string;
+  createdAt: string;
+  type: Exclude<AgentActionType, "noop">;
+  kind: AgentProposalKind;
+  status: AgentProposalStatus;
+  invoiceId: string | null;
+  paymentId: string | null;
+  fingerprint: string;
+  reason: string;
+  decidedBy: "rules" | "llm";
+  requiresApproval: boolean;
+  message?: string;
+  chaseCount?: number;
+  nextChaseAt?: string | null;
+  refund?: RefundPlan;
+  matches?: RankedMatch[];
+  chosenInvoiceId?: string | null;
+  approvedAt?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
+};
+
+export type AgentDecisionLog = {
+  id: string;
+  at: string;
+  observation: {
+    kind: "underpaid" | "overpaid" | "unmatched" | "paid" | "scheduled_chase";
+    summary: string;
+    invoiceId?: string;
+    paymentId?: string;
+    memo?: string | null;
+  };
+  decision: {
+    action: AgentActionType;
+    reason: string;
+    decidedBy: "rules" | "llm";
+    requiresApproval?: boolean;
+  };
+  outcome: {
+    proposalId?: string;
+    status: string;
+    detail: string;
+  };
 };

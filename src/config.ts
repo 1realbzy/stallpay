@@ -20,6 +20,9 @@ export const config = {
   llmApiKey: process.env.STALLPAY_LLM_KEY || process.env.OPENAI_API_KEY || "",
   llmModel: process.env.OPENAI_MODEL || "gpt-4o-mini",
   llmApiUrl: process.env.OPENAI_API_URL || "https://api.openai.com/v1/chat/completions",
+  agentChaseDelayMs: Number(process.env.AGENT_CHASE_DELAY_MS || 86_400_000),
+  agentMaxChases: Number(process.env.AGENT_MAX_CHASES || 3),
+  agentRequireMessageApproval: process.env.AGENT_REQUIRE_MESSAGE_APPROVAL !== "false",
 };
 
 export function requireSecrets(): { merchantSecret: string; buyerSecret: string } {

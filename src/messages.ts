@@ -79,6 +79,52 @@ export function messagesForInvoice(
   return { whatsappReply, stillOwedReply };
 }
 
+export function thankYouReceiptMessage(input: {
+  items: Pick<InvoiceItem, "quantity" | "name">[];
+  amountGhs: number;
+  amountXlm: string;
+  paidXlm: string;
+  memo: string;
+}): string {
+  return [
+    `Hi, I have received your payment of ${input.paidXlm} XLM for memo ${input.memo}.`,
+    `That settles the Tropi Twist order of GHS ${formatGhs(input.amountGhs)} (${input.amountXlm} XLM).`,
+    "",
+    ...input.items.map((item) => `${item.quantity} × ${item.name}`),
+    "",
+    "Thank you. This is your receipt.",
+  ].join("\n");
+}
+
+export function reminderMessage(input: {
+  memo: string;
+  amountGhs: number;
+  amountXlm: string;
+  paidXlm: string;
+  owedGhs: number;
+  owedXlm: string;
+  sep7: string;
+  chaseCount: number;
+}): string {
+  const greeting =
+    input.chaseCount > 1
+      ? `Hi, a quick reminder about memo ${input.memo}.`
+      : `Hi, I received ${input.paidXlm} XLM for memo ${input.memo}.`;
+  return [
+    greeting,
+    `The order is ${input.amountXlm} XLM (GHS ${formatGhs(input.amountGhs)}).`,
+    "",
+    `You still owe GHS ${formatGhs(input.owedGhs)} (${input.owedXlm} XLM). Please send the balance with the same memo ${input.memo}.`,
+    "",
+    "Pay with this link:",
+    input.sep7,
+    "",
+    "You can also scan the QR code I am sending in this chat.",
+    "",
+    "Thank you.",
+  ].join("\n");
+}
+
 function formatGhs(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(2);
 }

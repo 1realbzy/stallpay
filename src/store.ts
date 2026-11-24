@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { defaultPolicy, normalizePolicy } from "./agentPolicy.ts";
 import type { IncomingPayment, Invoice, StoreData } from "./types.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -8,7 +9,14 @@ export const dataDir = path.join(root, "data");
 export const storePath = path.join(dataDir, "store.json");
 
 export function emptyStore(): StoreData {
-  return { invoices: [], payments: [], cursor: "" };
+  return {
+    invoices: [],
+    payments: [],
+    cursor: "",
+    policy: defaultPolicy(),
+    proposals: [],
+    decisions: [],
+  };
 }
 
 export async function loadStore(): Promise<StoreData> {
@@ -19,6 +27,10 @@ export async function loadStore(): Promise<StoreData> {
       invoices: parsed.invoices ?? [],
       payments: parsed.payments ?? [],
       cursor: parsed.cursor ?? "",
+      policy: normalizePolicy(parsed.policy),
+      proposals: parsed.proposals ?? [],
+      decisions: parsed.decisions ?? [],
+      agentLastRunAt: parsed.agentLastRunAt,
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyStore();

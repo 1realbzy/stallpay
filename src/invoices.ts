@@ -8,7 +8,10 @@ import { messagesForInvoice } from "./messages.ts";
 import { parseOrder, priceItems, type ParsedItem } from "./parser.ts";
 import { qrDataUrl } from "./qr.ts";
 import { buildSep7PayUri } from "./sep7.ts";
+import { agentView } from "./agent.ts";
+import { defaultPolicy, normalizePolicy } from "./agentPolicy.ts";
 import { getInvoice, latestInvoice, loadStore, updateStore } from "./store.ts";
+import type { AgentPolicy } from "./types.ts";
 import {
   accountExists,
   buyerKeypair,
@@ -116,9 +119,14 @@ export async function invoiceView(idOrMemo: string) {
   const invoice = getInvoice(store, idOrMemo);
   if (!invoice) return null;
   const payments = store.payments.filter((payment) => payment.invoiceId === invoice.id);
+  const agent = await agentView();
+  const proposals = agent.proposals.filter(
+    (proposal) => proposal.invoiceId === invoice.id || payments.some((payment) => payment.id === proposal.paymentId),
+  );
   return {
     invoice: enrichInvoice(invoice),
     payments,
+    proposals,
     qrDataUrl: await qrDataUrl(invoice.sep7),
     explorerPayments: payments.map((payment) => ({
       ...payment,
@@ -171,6 +179,15 @@ export async function dashboard() {
     .filter((payment) => payment.match === "unmatched")
     .reverse()
     .map((payment) => ({ ...payment, explorerUrl: explorerTxUrl(payment.transactionHash) }));
+  const agent = await agentView();
+  const withTodos = invoices.map((invoice) => ({
+    ...invoice,
+    agentTodos: agent.pending.filter((proposal) => proposal.invoiceId === invoice.id),
+  }));
+  const unmatchedWithTodos = unmatchedPayments.map((payment) => ({
+    ...payment,
+    agentTodos: agent.pending.filter((proposal) => proposal.paymentId === payment.id),
+  }));
   return {
     merchantPublicKey: merchant,
     merchantExplorerUrl: explorerAccountUrl(merchant),
@@ -180,13 +197,14 @@ export async function dashboard() {
     network: "testnet",
     catalogue: publicCatalogue(),
     summary: summarise(store.invoices, store.payments),
-    ledger: buildLedger(invoices, unmatchedPayments),
-    invoices,
-    unmatchedPayments,
+    ledger: buildLedger(withTodos, unmatchedWithTodos),
+    invoices: withTodos,
+    unmatchedPayments: unmatchedWithTodos,
     payments: [...store.payments].reverse().map((payment) => ({
       ...payment,
       explorerUrl: explorerTxUrl(payment.transactionHash),
     })),
+    agent,
   };
 }
 
@@ -225,12 +243,16 @@ export async function simulateBuyerPayment(options: {
   };
 }
 
-export async function resetLocalLedger(): Promise<void> {
+export async function resetLocalLedger(options: { policy?: Partial<AgentPolicy> } = {}): Promise<void> {
   const merchant = merchantKeypair().publicKey();
   const cursor = await latestPaymentCursor(merchant);
   await updateStore((store) => {
     store.invoices = [];
     store.payments = [];
+    store.proposals = [];
+    store.decisions = [];
+    store.agentLastRunAt = undefined;
+    store.policy = normalizePolicy(options.policy ?? defaultPolicy());
     store.cursor = cursor;
   });
 }

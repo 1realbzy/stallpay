@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { addXlm, compareXlm, subtractXlm, toStroops, xlmToGhs } from "../src/catalogue.ts";
-import { applyPayment, buildLedger, invoiceBalances, statusFromTotals, summarise } from "../src/matcher.ts";
+import { applyPayment, buildLedger, invoiceBalances, linkPaymentToInvoice, statusFromTotals, summarise } from "../src/matcher.ts";
 import { assertMemo, makeMemo, MEMO_TEXT_LIMIT } from "../src/memo.ts";
 import { buildSep7PayUri } from "../src/sep7.ts";
 import type { Invoice } from "../src/types.ts";
@@ -214,5 +214,19 @@ describe("invoiceBalances and ledger", () => {
       ledger.exact.map((item) => item.id),
       ["paid"],
     );
+  });
+});
+
+describe("linkPaymentToInvoice", () => {
+  it("lets the seller attach an unmatched payment to an invoice", () => {
+    const open = invoice({ id: "inv-wait", memo: "SP-WAIT0001", status: "unpaid", paidXlm: "0", paymentIds: [] });
+    const orphan = incoming({ id: "op-x", memo: null, amount: "1" });
+    const first = applyPayment([open], [], orphan, MERCHANT);
+    assert.equal(first.payment.match, "unmatched");
+    const linked = linkPaymentToInvoice(first.invoices, [first.payment], "op-x", "inv-wait");
+    assert.equal(linked.invoice.status, "paid");
+    assert.equal(linked.invoice.paidXlm, "1");
+    assert.equal(linked.payment.match, "paid");
+    assert.equal(linked.payment.invoiceId, "inv-wait");
   });
 });

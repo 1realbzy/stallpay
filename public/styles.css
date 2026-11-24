@@ -130,3 +130,30 @@ tr.flagged td { background: #fff6df; }
 .owed { color: var(--under); }
 .excess { color: var(--over); }
 .ledger h3 { margin-top: 22px; }
+.check { font-weight: 500; display: flex; gap: 8px; align-items: flex-start; margin: 12px 0; }
+.check input { margin-top: 3px; }
+select, #max-chases {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  background: #fff;
+}
+.proposal {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  margin: 12px 0;
+  background: #fffaf0;
+}
+.proposal h3 { margin: 0 0 8px; font-size: 1rem; }
+.proposal pre, .xdr {
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: #f3eee3;
+  border-radius: 8px;
+  padding: 8px;
+  font-size: 0.8rem;
+}
+.todo { display: block; margin-top: 6px; font-size: 0.78rem; color: var(--under); }

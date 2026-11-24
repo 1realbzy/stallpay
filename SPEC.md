@@ -2,7 +2,7 @@
 
 A starter for the Stellar Buildathon 2026 (Ghana chapter). Built by Herbert Bempong, Accra.
 
-StallPay turns a WhatsApp-style juice order into a Stellar Testnet invoice, then matches the incoming payment back to that order. The product is an exception ledger for informal Ghana chat orders: it should be obvious when a payment is exact, underpaid (how much is still owed, in GHS and XLM), overpaid (the excess), or not tied to any invoice.
+StallPay turns a WhatsApp-style juice order into a Stellar Testnet invoice, then matches the incoming payment back to that order. The product is an exception ledger for informal Ghana chat orders, watched by a local agent loop: it should be obvious when a payment is exact, underpaid (how much is still owed, in GHS and XLM), overpaid (the excess), or not tied to any invoice, and the agent should propose the next action without sending money or messages on its own.
 
 This document is the scope for 25 November to 1 December 2026. The code in this folder is a working Testnet MVP. It is not a live merchant product and it has no real customers.
 
@@ -24,7 +24,10 @@ In scope:
 - Create and fund a merchant Testnet keypair with Friendbot.
 - Simulate a buyer paying from a second Testnet account (script, and a clearly labelled demo button).
 - Watch Horizon for incoming payments and match them to invoices by memo and amount.
-- Show an exception ledger: underpaid, overpaid and unmatched at the top, then unpaid invoices waiting for payment, then exact / paid.
+- Show an exception ledger: underpaid, overpaid and unmatched at the top, then unpaid invoices waiting for payment, then exact / paid. This ledger is the agent's to-do list.
+- Run a background agent loop (and a one-shot `npm run agent`) that observes Horizon payments, decides an action with a deterministic decide step, and queues work for the seller.
+- Draft a reminder and schedule a re-chase for underpayments; prepare an unsigned refund (XDR / SEP-7) for overpayments; rank likely invoice matches for unmatched payments; draft a thank-you receipt when an invoice is paid in full.
+- Require seller approval for anything that would send a message (default on) or move money (always on, cannot be bypassed). Nothing is sent or submitted automatically. Record a decision log.
 
 Out of scope for Build Week unless time is left after the core path works:
 
@@ -77,7 +80,17 @@ Stored locally in `data/store.json` (gitignored). Secrets never go in this file.
 - `sep7` — the payment URI
 - `parseMethod` — `regex` or `llm`
 
+- `settledAt` — set when the seller approves a paid-in-full receipt
+
 Derived at read time (not stored): `owedXlm` / `owedGhs` on underpaid invoices, `excessXlm` / `excessGhs` on overpaid invoices, `whatsappReply`, and `stillOwedReply` when the invoice is underpaid.
+
+### Agent policy, proposals and decision log
+
+Stored in the same local `data/store.json`.
+
+- `policy` — `enabled`, `requireApprovalForMessages` (default on), `requireApprovalForMoney` (always true), `maxAutoChases`, `chaseDelayMs` (default 24 hours).
+- `proposals[]` — queued agent actions (`draft_reminder`, `propose_refund`, `suggest_match`, `draft_receipt`) with status `pending` / `approved` / `rejected`, the reason, and any draft message, unsigned refund plan, or ranked matches.
+- `decisions[]` — the activity feed: observation, decision, reason and outcome.
 
 ### Payment (incoming, from Horizon)
 
@@ -149,6 +162,26 @@ For each new incoming native payment:
 
 The main dashboard view is an exception ledger. Exceptions come first: underpaid (with how much is still owed in GHS and XLM), overpaid (with the excess in GHS and XLM), and unmatched payments. Unpaid invoices wait below that. Exact / paid invoices follow. Each on-chain payment has a Stellar Expert Testnet link.
 
+## Agent loop
+
+The exception ledger is the agent's to-do list. A background loop runs on the same interval as Horizon polling, and `npm run agent` runs one cycle by hand.
+
+Each cycle: sync new Testnet payments, observe invoice and payment states, run a clear **decide** step, then enqueue a proposal if needed. Rules decide the action first. If `OPENAI_API_KEY` or `STALLPAY_LLM_KEY` is set, the model may only rephrase the reason. If the key is missing or the call fails, the deterministic rule decision is used unchanged. The model cannot approve work, sign a transaction, or skip money approval.
+
+Actions:
+
+- **Underpaid.** Draft a reminder (how much is still owed, in GHS and XLM, plus the memo and SEP-7 link). After the seller approves it, schedule a re-chase after the seller-set delay (24 hours by default; a demo can use seconds). Stop when `maxAutoChases` is reached.
+- **Overpaid.** Propose a refund of the excess and **build** an unsigned transaction (XDR) plus a SEP-7 `tx` link. StallPay never signs this transaction and never submits it, including after approval. Approval only marks the prepared refund as accepted by the seller.
+- **Unmatched** (wrong or missing memo). Rank open invoices by amount closeness, time proximity and sender history, each with a stated reason. If the seller approves a suggestion, the payment is linked in the local ledger only.
+- **Paid in full.** Draft a thank-you / receipt and, on approval, mark the invoice settled.
+
+### Human in the loop
+
+Approval is required for anything that would send a message (default on; the seller may turn this off so a draft is marked ready to copy without a click). Approval is required for anything that would send money, and that flag cannot be turned off. Even after approval, StallPay does not send WhatsApp messages and does not submit refunds. There is no WhatsApp Business API in this MVP; approved messages are still paste-back drafts. The dashboard shows a pending-approval queue and an agent activity feed.
+
+This is an agent because it observes, decides, plans a follow-up, prepares a transaction, and records why — not because it pays or texts people by itself.
+
+
 ## AI parsing
 
 Default path: a deterministic parser against the catalogue.
@@ -214,7 +247,7 @@ Times are Accra (UTC+0). Workshops are 16:00–17:00, office hours 17:30–18:30
 
 ## What this starter already does, and what Build Week should add
 
-Already in this repo: regex parser with optional LLM fallback, invoice + memo + SEP-7 + QR, Friendbot setup, buyer payment script, Horizon polling, matcher, reconciliation UI, tests for the parser and the matcher, an end-to-end Testnet demo script.
+Already in this repo: regex parser with optional LLM fallback, seller confirmation before an invoice is issued, paste-back WhatsApp replies, invoice + memo + SEP-7 + QR, Friendbot setup, buyer payment script, Horizon polling, matcher, exception-ledger UI, a human-in-the-loop agent loop (reminders, unsigned refunds, suggested matches, receipts, decision log), tests for the parser, the matcher and the decide / guardrail logic, and an end-to-end Testnet demo script.
 
 Likely Build Week additions, in order: a confirmed test USDC path; Varial wallet check of the QR; a short demo video; optional Soroban invoice record; a one-line human "confirm invoice" step before the request is shown to a buyer.
 
