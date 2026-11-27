@@ -18,6 +18,9 @@ import {
 } from "./invoices.ts";
 import { ROOT_DIR } from "./config.ts";
 import { loadProofs, proofsPath } from "./proofs.ts";
+import { publicCashout, refreshCashout, refreshOpenCashouts, startCashout } from "./cashout.ts";
+import { handleMockAnchor, pollMockAnchor } from "./mockAnchor.ts";
+import { loadStore } from "./store.ts";
 import { explorerTxUrl, submitFeeBumpedPayment } from "./stellar.ts";
 
 requireSecrets();
@@ -50,6 +53,45 @@ app.post("/api/fee-bump", async (req, res) => {
     }
     const result = await submitFeeBumpedPayment(xdr);
     res.json({ ...result, explorerUrl: explorerTxUrl(result.hash) });
+  } catch (error) {
+    res.status(400).json({ error: messageOf(error) });
+  }
+});
+
+// ── MOCK anchor (test double for a SEP-24 anchor; no real mobile money) ──
+app.all("/mock-anchor/*splat", async (req, res) => {
+  const url = new URL(req.originalUrl, config.publicUrl);
+  const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v ?? "")]));
+  const result = await handleMockAnchor(req.method, url, headers, (req.body ?? {}) as Record<string, unknown>);
+  res.setHeader("X-StallPay-Mock", "true");
+  if (result.html) res.status(result.status).type("html").send(result.html);
+  else res.status(result.status).json(result.body);
+});
+
+// Cash-out to mobile money via SEP-24. anchor "mock" (default) or "testanchor".
+app.get("/api/cashouts", async (_req, res) => {
+  try {
+    const store = await loadStore();
+    res.json({ cashouts: [...(store.cashouts ?? [])].reverse().map(publicCashout) });
+  } catch (error) {
+    res.status(500).json({ error: messageOf(error) });
+  }
+});
+
+app.post("/api/cashouts", async (req, res) => {
+  try {
+    const anchor = req.body?.anchor === "testanchor" ? "testanchor" : "mock";
+    const record = await startCashout({ anchor, amount: String(req.body?.amount ?? "") });
+    res.status(201).json({ cashout: publicCashout(record) });
+  } catch (error) {
+    res.status(400).json({ error: messageOf(error) });
+  }
+});
+
+app.post("/api/cashouts/:id/refresh", async (req, res) => {
+  try {
+    await pollMockAnchor();
+    res.json({ cashout: publicCashout(await refreshCashout(req.params.id)) });
   } catch (error) {
     res.status(400).json({ error: messageOf(error) });
   }
@@ -205,6 +247,8 @@ const timer = setInterval(() => {
   polling = true;
   syncPayments()
     .then(() => runAgentOnce())
+    .then(() => pollMockAnchor())
+    .then(() => refreshOpenCashouts())
     .catch((error) => console.error("Horizon poll or agent loop failed:", messageOf(error)))
     .finally(() => {
       polling = false;

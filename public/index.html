@@ -207,6 +207,32 @@
       </div>
     </section>
 
+    <section class="card" id="cashout-card">
+      <div class="row spread">
+        <div>
+          <h2>Cash-out to mobile money <span class="pill warn">MOCK anchor</span></h2>
+          <p class="muted">
+            SEP-24 withdrawal: StallPay signs in to the anchor with SEP-10, the seller fills the
+            anchor's form, then sends USDC to the anchor's account with the anchor's memo.
+            The default anchor is a <strong>MOCK</strong> run by StallPay itself: the USDC payment is a
+            real testnet payment, but the mobile money payout is simulated and no real money moves.
+            StallPay prepares the payment unsigned; the seller signs it.
+          </p>
+        </div>
+      </div>
+      <form id="cashout-form" class="row">
+        <label for="cashout-amount">USDC</label>
+        <input id="cashout-amount" type="number" min="1" max="20" step="0.01" value="2" />
+        <select id="cashout-anchor">
+          <option value="mock" selected>MOCK anchor (MTN MoMo, Telecel, AT — simulated)</option>
+          <option value="testanchor">testanchor.stellar.org (SDF test anchor, bank form)</option>
+        </select>
+        <button type="submit">Start cash-out</button>
+      </form>
+      <p class="status" id="cashout-status"></p>
+      <div id="cashout-list"><p class="muted">No cash-outs yet.</p></div>
+    </section>
+
     <section class="card" id="proofs-card">
       <div class="row spread">
         <div>

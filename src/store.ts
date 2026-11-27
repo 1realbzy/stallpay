@@ -31,6 +31,7 @@ export async function loadStore(): Promise<StoreData> {
       proposals: parsed.proposals ?? [],
       decisions: parsed.decisions ?? [],
       agentLastRunAt: parsed.agentLastRunAt,
+      cashouts: parsed.cashouts ?? [],
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyStore();

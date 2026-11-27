@@ -17,6 +17,7 @@ The shop in the demo is Tropi Twist: bottled juice at GHS 15, ordered over Whats
 - Gives every invoice its own muxed (M...) address under the merchant account. A payment to that address matches the invoice by muxed id even with no memo; the SP- memo still works as before.
 - Can pay the network fee for a customer's payment to the merchant (fee-bump), and can create a seller account with 0 XLM whose reserves and USDC trustline the merchant sponsors.
 - When the seller sends a refund from their own wallet (memo `RF-<invoice memo>`), sync marks the refund proposal completed, links the payout proof, and takes the refund off what the invoice counts as paid.
+- Has a **MOCK** cash-out to mobile money: a SEP-24-style withdrawal where the seller sends real testnet USDC to a mock anchor, which then pretends to pay a MoMo number. No real mobile money moves. The same client also works against SDF's real test anchor (`testanchor.stellar.org`), which pays out to a fake bank account.
 - Keeps a payment proof log in `data/proofs.json`: hash, explorer link, ledger, memo, asset, amount, status and timestamps for every payment it syncs.
 - After confirm, generates a short WhatsApp reply to paste back into the existing chat (items, GHS total, XLM amount, memo, SEP-7 link, and a note about the QR), with a copy button.
 - Funds a merchant and a buyer account on Testnet with Friendbot.
@@ -95,6 +96,13 @@ npm run sponsor-seller
 # Step 2 walk-through: muxed payment with no memo, fee-bumped payment, refund closing its proposal
 npm run demo:step2
 
+# Give the MOCK anchor its own testnet account + USDC trustline (once)
+npm run mock-anchor:setup
+
+# Cash-out walk-through: MOCK anchor by default, or SDF's test anchor
+npm run demo:cashout
+npm run demo:cashout -- --testanchor
+
 # Type-check
 npm run typecheck
 ```
@@ -152,11 +160,35 @@ StallPay still never signs or submits a refund. When sync sees an outgoing payme
 
 Payouts already in the proof log are replayed on sync, so refunds sent before this existed are picked up too. In `npm run demo:step2`, the script signs the agent's unsigned refund with the merchant key to stand in for the seller's wallet. That is test code only; the app never does it.
 
+## Cash-out to mobile money (MOCK anchor)
+
+**This is a mock.** StallPay is not connected to MTN MoMo, Telecel Cash or AirtelTigo Money, and no cedis are paid to anyone. The point is to build and test the anchor side of the flow the way a real Ghana anchor would run it, so a real one can be swapped in later.
+
+It follows the [SEP-24](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0024.md) interactive withdraw flow:
+
+1. StallPay signs in to the anchor with SEP-10 (challenge transaction signed by the merchant key; this only proves who is asking, it moves no funds) and reads `GET /info`.
+2. `POST /transactions/withdraw/interactive` returns a URL for the anchor's own form. The seller opens it and enters the amount and a mobile money network and number. The MOCK form says MOCK at the top; the number is only stored masked.
+3. The anchor moves to `pending_user_transfer_start` and gives the account to pay, the memo, `amount_in`, `amount_fee` and `amount_out`. StallPay turns that into an **unsigned** USDC payment (XDR and SEP-7) for the seller to sign in their own wallet. StallPay does not sign it.
+4. The seller's payment is a real testnet transaction. The mock anchor watches its account on Horizon, matches the payment by memo, moves to `pending_anchor`, then after a few seconds (`MOCK_ANCHOR_PAYOUT_DELAY_MS`, default 3000) to `completed` with a `MOCK-MOMO-...` reference.
+5. StallPay polls `GET /transaction` and records each status.
+
+The mock anchor is served by the same app under `/mock-anchor/` (every response there has `X-StallPay-Mock: true`, and every status message starts with "MOCK"). Its account is a separate testnet account (`ANCHOR_SECRET`, created by `npm run mock-anchor:setup`). Limits are 1 to 20 USDC, the fee is a flat 0.1 USDC, and the GHS amount uses the demo `GHS_PER_USDC` rate, not a market rate.
+
+**Memo check.** Once the anchor reports a `stellar_transaction_id`, StallPay loads that transaction from Horizon and checks its memo, destination, asset and amount against what the anchor asked for, and shows the result. This follows the advice from SDF office hours to check that the memo on the `stellar_transaction_id` matches.
+
+**Proof log.** Each status change adds a `cashout` row to the proof log: time, anchor transaction id, amount, memo and, from `pending_anchor` on, the Stellar transaction hash. Mock rows say MOCK in their detail.
+
+**Real test anchor.** Choosing `testanchor.stellar.org` (dashboard select, or `npm run demo:cashout -- --testanchor`) runs the same client against SDF's reference anchor. On 27 Nov 2026 SEP-10, SEP-24 withdraw, the payment with its id memo, and the status sequence up to `completed` all worked on testnet. Its form asks for bank details (any test values work), not mobile money, and it reports the fee in a different field, so the fee may show blank.
+
+In `npm run demo:cashout` the script fills the MOCK form for you and then signs the anchor payment with the merchant key, to stand in for the seller's wallet. That is test code only. With `--testanchor` you fill SDF's form yourself in a browser when the script prints the link.
+
+Current limits: the cash-out is from the merchant account (not the sponsored seller account); there is no rate limit on the cash-out endpoints; no real anchor for Ghana is wired in.
+
 ## Payment proof log
 
 Horizon and Stellar RPC do not keep history forever (RPC keeps events for about 7 days), so StallPay keeps its own record. Every sync writes one row per payment to `data/proofs.json`:
 
-- kind (`payment` in, `payout` out of the merchant account such as a refund the seller sent from their own wallet, or `sponsorship` for a sponsored seller account)
+- kind (`payment` in, `payout` out of the merchant account such as a refund the seller sent from their own wallet, `sponsorship` for a sponsored seller account, or `cashout` for an anchor withdrawal status)
 - transaction hash and stellar.expert testnet link
 - ledger number and ledger close time
 - memo, asset, amount, sender and receiver, muxed id (if paid to an M address), and the account that paid the fee

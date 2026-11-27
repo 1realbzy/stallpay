@@ -16,6 +16,8 @@
     "demo:usdc": "tsx scripts/demo-usdc.ts",
     "demo:step2": "tsx scripts/demo-step2.ts",
     "sponsor-seller": "tsx scripts/sponsor-seller.ts",
+    "mock-anchor:setup": "tsx scripts/mock-anchor-setup.ts",
+    "demo:cashout": "tsx scripts/demo-cashout.ts",
     "trustline": "tsx scripts/trustline.ts",
     "proofs": "tsx scripts/proofs.ts",
     "test": "tsx --test tests/*.test.ts",

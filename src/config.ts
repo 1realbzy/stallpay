@@ -22,6 +22,10 @@ export const config = {
   feeBumpMaxBaseFee: Number(process.env.FEE_BUMP_MAX_BASE_FEE || 1000),
   ghsPerUsdc: Number(process.env.GHS_PER_USDC || DEFAULT_GHS_PER_USDC),
   port: Number(process.env.PORT || 3000),
+  // Base URL the MOCK anchor uses for its SEP-10 domain and web form links.
+  publicUrl: process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || 3000}`,
+  // MOCK anchor: delay before the simulated mobile money payout completes.
+  mockAnchorPayoutDelayMs: Number(process.env.MOCK_ANCHOR_PAYOUT_DELAY_MS || 3000),
   pollMs: Number(process.env.POLL_MS || 4000),
   llmApiKey: process.env.STALLPAY_LLM_KEY || process.env.OPENAI_API_KEY || "",
   llmModel: process.env.OPENAI_MODEL || "gpt-4o-mini",

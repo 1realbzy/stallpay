@@ -264,6 +264,7 @@ export async function dashboard() {
       explorerUrl: explorerTxUrl(payment.transactionHash),
     })),
     proofs: (await loadProofs()).reverse(),
+    cashouts: [...(store.cashouts ?? [])].reverse().map(({ token: _token, ...rest }) => rest),
     agent,
   };
 }

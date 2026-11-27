@@ -24,6 +24,63 @@ document.getElementById("sample-btn").addEventListener("click", () => {
 document.getElementById("review-btn").addEventListener("click", reviewOrder);
 document.getElementById("sync-btn").addEventListener("click", () => refresh({ sync: true }));
 document.getElementById("policy-form").addEventListener("submit", savePolicy);
+document.getElementById("cashout-form").addEventListener("submit", startCashout);
+
+async function startCashout(event) {
+  event.preventDefault();
+  const status = document.getElementById("cashout-status");
+  status.textContent = "Signing in to the anchor (SEP-10) and starting the withdrawal…";
+  try {
+    const result = await api("/api/cashouts", {
+      method: "POST",
+      body: JSON.stringify({
+        amount: document.getElementById("cashout-amount").value,
+        anchor: document.getElementById("cashout-anchor").value,
+      }),
+    });
+    status.textContent = `${result.cashout.mock ? "MOCK anchor" : result.cashout.anchor}: withdrawal ${result.cashout.anchorTxId.slice(0, 8)}… started. Open the anchor form to continue.`;
+    await refresh();
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+function renderCashouts(cashouts) {
+  const list = document.getElementById("cashout-list");
+  if (!list) return;
+  if (!cashouts.length) {
+    list.innerHTML = `<p class="muted">No cash-outs yet.</p>`;
+    return;
+  }
+  list.innerHTML = cashouts
+    .map((c) => {
+      const t = c.transaction || {};
+      const plan = c.paymentPlan;
+      const history = (c.history || [])
+        .map((h) => `<li><span class="badge">${escapeHtml(h.status)}</span> ${new Date(h.at).toLocaleTimeString()}${h.stellarTxId ? ` · <a href="https://stellar.expert/explorer/testnet/tx/${escapeHtml(h.stellarTxId)}" target="_blank" rel="noreferrer">${shorten(h.stellarTxId)}</a>` : ""}</li>`)
+        .join("");
+      return `<div class="proposal cashout">
+        <h3>${c.mock ? `<span class="pill warn">MOCK</span> ` : ""}${escapeHtml(c.anchor)} · <span class="badge">${escapeHtml(c.status)}</span></h3>
+        <p>${escapeHtml(t.amount_in || c.amountRequested)} USDC${t.amount_fee ? ` · fee ${escapeHtml(t.amount_fee)}` : ""}${t.amount_out ? ` · out ${escapeHtml(t.amount_out)} ${escapeHtml(String(t.amount_out_asset || "").replace("iso4217:", ""))}${c.mock ? " (mock rate)" : ""}` : ""}${t.momo_network ? ` · ${escapeHtml(t.momo_network)} ${escapeHtml(t.momo_number_masked || "")}${c.mock ? " (MOCK)" : ""}` : ""}</p>
+        <p class="mono">Anchor tx ${escapeHtml(c.anchorTxId)}${t.withdraw_memo ? ` · memo ${escapeHtml(t.withdraw_memo)} (${escapeHtml(t.withdraw_memo_type || "text")})` : ""}</p>
+        ${c.status === "incomplete" ? `<p><a href="${escapeHtml(c.interactiveUrl)}" target="_blank" rel="noreferrer">Open the anchor form${c.mock ? " (MOCK)" : ""}</a></p>` : ""}
+        ${plan && c.status === "pending_user_transfer_start" ? `<p>Send ${escapeHtml(plan.amount)} USDC to <span class="mono">${shorten(plan.destination)}</span> with memo <span class="mono">${escapeHtml(plan.memo)}</span>. Unsigned transaction for your wallet:</p><p class="sep7 mono">${escapeHtml(plan.sep7Tx)}</p>` : ""}
+        ${c.memoCheck ? `<p>${c.memoCheck.ok ? "Memo check: the on-chain payment carries the anchor's memo." : `Memo check failed: ${escapeHtml(c.memoCheck.problems.join(" "))}`}</p>` : ""}
+        ${t.external_transaction_id ? `<p>Payout ref ${escapeHtml(t.external_transaction_id)}</p>` : ""}
+        <ol class="history">${history}</ol>
+        <div class="row"><button type="button" class="secondary" data-cashout-refresh="${escapeHtml(c.id)}">Check status</button></div>
+      </div>`;
+    })
+    .join("");
+  list.querySelectorAll("button[data-cashout-refresh]").forEach((button) =>
+    button.addEventListener("click", async () => {
+      await api(`/api/cashouts/${button.getAttribute("data-cashout-refresh")}/refresh`, { method: "POST", body: "{}" }).catch((e) => {
+        document.getElementById("cashout-status").textContent = e.message;
+      });
+      await refresh();
+    }),
+  );
+}
 
 async function reviewOrder() {
   orderStatus.textContent = "Reading the order…";
@@ -248,6 +305,7 @@ function renderDashboard(data) {
     : `${data.balanceXlm} XLM · no USDC trustline (npm run trustline)`;
   document.getElementById("rate-pill").textContent = `${data.ghsPerXlm} GHS = 1 XLM · ${data.ghsPerUsdc} GHS = 1 USDC (demo rates)`;
   renderProofs(data.proofs || []);
+  renderCashouts(data.cashouts || []);
   const s = data.summary;
   document.getElementById("summary-counts").innerHTML = [
     chip(s.underpaid, "underpaid", "underpaid"),
@@ -471,7 +529,7 @@ function renderProofs(proofs) {
         <td>${escapeHtml(proof.amount)} ${escapeHtml(proof.assetLabel)}</td>
         <td class="mono">${escapeHtml(proof.memo || "—")}${proof.muxedId ? `<br><span class="muted">muxed id ${escapeHtml(proof.muxedId)}</span>` : ""}${proof.feeAccount && proof.feeAccount !== proof.from ? `<br><span class="muted">fee paid by ${shorten(proof.feeAccount)}</span>` : ""}</td>
         <td class="mono">${proof.ledger ?? "—"}</td>
-        <td class="mono"><a href="${proof.explorerUrl}" target="_blank" rel="noreferrer">${shorten(proof.txHash)}</a></td>
+        <td class="mono">${proof.explorerUrl ? `<a href="${proof.explorerUrl}" target="_blank" rel="noreferrer">${shorten(proof.txHash)}</a>` : "—"}${proof.anchorTxId ? `<br><span class="muted">anchor tx ${escapeHtml(shorten(proof.anchorTxId))}</span>` : ""}</td>
         <td>${new Date(proof.firstRecordedAt).toLocaleString()}</td>
       </tr>`,
     )

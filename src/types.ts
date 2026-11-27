@@ -62,7 +62,7 @@ export type IncomingPayment = {
   unmatchedReason?: string | null;
 };
 
-export type ProofKind = "payment" | "payout" | "sponsorship";
+export type ProofKind = "payment" | "payout" | "sponsorship" | "cashout";
 
 // One proof row per Stellar payment operation StallPay has seen.
 // Kept in data/proofs.json so it outlives Horizon/RPC retention and ledger resets.
@@ -84,6 +84,7 @@ export type ProofRecord = {
   invoiceId: string | null;
   invoiceMemo: string | null;
   proposalId?: string | null;
+  anchorTxId?: string | null;
   muxedId?: string | null;
   // Account that paid the network fee. Differs from the sender when the tx was fee-bumped.
   feeAccount?: string | null;
@@ -100,6 +101,28 @@ export type StoreData = {
   proposals: AgentProposal[];
   decisions: AgentDecisionLog[];
   agentLastRunAt?: string;
+  cashouts?: CashoutRecord[];
+};
+
+// StallPay's own record of a SEP-24 withdrawal (cash-out to mobile money).
+export type CashoutRecord = {
+  id: string;
+  anchor: string;
+  mock: boolean;
+  anchorTxId: string;
+  account: string;
+  amountRequested: string;
+  interactiveUrl: string;
+  status: string;
+  history: { status: string; at: string; stellarTxId?: string | null; note?: string | null }[];
+  transaction: Record<string, unknown> | null;
+  // Unsigned payment to the anchor (account + memo + amount from the anchor). The seller signs it.
+  paymentPlan?: { xdr: string; sep7Tx: string; amount: string; destination: string; memo: string; memoType: string } | null;
+  // Office-hour check: the stellar_transaction_id's payment carries the anchor memo.
+  memoCheck?: { ok: boolean; problems: string[]; checkedAt: string } | null;
+  token: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type AgentPolicy = {
