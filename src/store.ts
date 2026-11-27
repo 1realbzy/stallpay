@@ -46,11 +46,28 @@ export async function saveStore(store: StoreData): Promise<void> {
   await rename(temp, storePath);
 }
 
-export async function updateStore(mutate: (store: StoreData) => void | Promise<void>): Promise<StoreData> {
-  const store = await loadStore();
-  await mutate(store);
-  await saveStore(store);
-  return store;
+// Runs async tasks one at a time, in call order. A failed task does not block the next.
+export function createLock() {
+  let tail: Promise<unknown> = Promise.resolve();
+  return function run<T>(task: () => Promise<T>): Promise<T> {
+    const result = tail.then(task, task);
+    tail = result.catch(() => undefined);
+    return result;
+  };
+}
+
+const storeLock = createLock();
+
+// Serialised: some mutations await Horizon, and the server's poll loop runs
+// alongside API requests, so two overlapping read-modify-writes could
+// otherwise drop each other's changes (for example a just-created invoice).
+export function updateStore(mutate: (store: StoreData) => void | Promise<void>): Promise<StoreData> {
+  return storeLock(async () => {
+    const store = await loadStore();
+    await mutate(store);
+    await saveStore(store);
+    return store;
+  });
 }
 
 export function getInvoice(store: StoreData, idOrMemo: string): Invoice | undefined {
