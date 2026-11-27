@@ -1,6 +1,5 @@
 import {
   Account,
-  Asset,
   Horizon,
   Keypair,
   Memo,
@@ -8,6 +7,7 @@ import {
   Operation,
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
+import { assetKey, sep7AssetParams, stellarAsset, type InvoiceAsset } from "./assets.ts";
 import { config, requireSecrets } from "./config.ts";
 import { buildSep7PayUri, buildSep7TxUri } from "./sep7.ts";
 import type { MatchInput } from "./matcher.ts";
@@ -67,11 +67,55 @@ export async function loadBalanceXlm(publicKey: string): Promise<string> {
   return native ? native.balance : "0";
 }
 
+export type AccountBalances = { xlm: string; usdc: string | null; hasUsdcTrustline: boolean };
+
+export function balancesFromHorizon(
+  balances: Array<{ asset_type: string; asset_code?: string; asset_issuer?: string; balance: string }>,
+): AccountBalances {
+  const native = balances.find((balance) => balance.asset_type === "native");
+  const usdcKey = assetKey("USDC");
+  const usdc = balances.find(
+    (balance) => balance.asset_type !== "native" && `${balance.asset_code}:${balance.asset_issuer}` === usdcKey,
+  );
+  return {
+    xlm: native ? native.balance : "0",
+    usdc: usdc ? usdc.balance : null,
+    hasUsdcTrustline: Boolean(usdc),
+  };
+}
+
+export async function loadBalances(publicKey: string): Promise<AccountBalances> {
+  const account = await horizon().loadAccount(publicKey);
+  return balancesFromHorizon(account.balances as Parameters<typeof balancesFromHorizon>[0]);
+}
+
+// Opens a trustline to Circle's testnet USDC so the account can hold it.
+// Idempotent: returns { hash: null } if the trustline already exists.
+// A trustline locks 0.5 XLM of base reserve on the account.
+export async function ensureUsdcTrustline(secret: string): Promise<{ hash: string | null; alreadyExisted: boolean }> {
+  const source = Keypair.fromSecret(secret);
+  const server = horizon();
+  const account = await server.loadAccount(source.publicKey());
+  const current = balancesFromHorizon(account.balances as Parameters<typeof balancesFromHorizon>[0]);
+  if (current.hasUsdcTrustline) return { hash: null, alreadyExisted: true };
+  const tx = new TransactionBuilder(account, {
+    fee: "100000",
+    networkPassphrase: config.networkPassphrase || Networks.TESTNET,
+  })
+    .addOperation(Operation.changeTrust({ asset: stellarAsset("USDC") }))
+    .setTimeout(60)
+    .build();
+  tx.sign(source);
+  const result = await server.submitTransaction(tx);
+  return { hash: result.hash, alreadyExisted: false };
+}
+
 export async function sendPayment(options: {
   sourceSecret: string;
   destination: string;
   amount: string;
   memo: string | null;
+  asset?: InvoiceAsset;
 }): Promise<{ hash: string }> {
   const source = Keypair.fromSecret(options.sourceSecret);
   const server = horizon();
@@ -82,7 +126,7 @@ export async function sendPayment(options: {
   }).addOperation(
     Operation.payment({
       destination: options.destination,
-      asset: Asset.native(),
+      asset: stellarAsset(options.asset ?? "XLM"),
       amount: options.amount,
     }),
   );
@@ -91,6 +135,12 @@ export async function sendPayment(options: {
   tx.sign(source);
   const result = await server.submitTransaction(tx);
   return { hash: result.hash };
+}
+
+export async function transactionLedger(txHash: string): Promise<number | null> {
+  const tx = await horizon().transactions().transaction(txHash).call();
+  const ledgerAttr = (tx as { ledger_attr?: unknown }).ledger_attr;
+  return typeof ledgerAttr === "number" ? ledgerAttr : null;
 }
 
 export async function latestPaymentCursor(merchantPublicKey: string): Promise<string> {
@@ -106,9 +156,10 @@ export async function latestPaymentCursor(merchantPublicKey: string): Promise<st
 export async function fetchNewPayments(
   merchantPublicKey: string,
   cursor: string,
-): Promise<{ payments: MatchInput[]; cursor: string }> {
+): Promise<{ payments: MatchInput[]; outgoing: MatchInput[]; cursor: string }> {
   const server = horizon();
   const collected: MatchInput[] = [];
+  const outgoing: MatchInput[] = [];
   let nextCursor = cursor;
   let page = await server
     .payments()
@@ -123,29 +174,30 @@ export async function fetchNewPayments(
     if (page.records.length === 0) break;
     for (const record of page.records) {
       nextCursor = record.paging_token;
-      const mapped = await mapPayment(record, merchantPublicKey);
-      if (mapped) collected.push(mapped);
+      const mapped = await mapPayment(record);
+      if (!mapped) continue;
+      if (mapped.to === merchantPublicKey) collected.push(mapped);
+      else if (mapped.from === merchantPublicKey) outgoing.push(mapped);
     }
     if (page.records.length < 100) break;
     page = await page.next();
   }
 
-  return { payments: collected, cursor: nextCursor };
+  return { payments: collected, outgoing, cursor: nextCursor };
 }
 
 async function mapPayment(
   record: Horizon.ServerApi.PaymentOperationRecord | Horizon.ServerApi.OperationRecord,
-  merchantPublicKey: string,
 ): Promise<MatchInput | null> {
   if (record.type !== "payment") return null;
   const payment = record as Horizon.ServerApi.PaymentOperationRecord;
-  if (payment.to !== merchantPublicKey) return null;
 
   const asset = payment.asset_type === "native"
     ? "XLM"
     : `${payment.asset_code}:${payment.asset_issuer}`;
 
   let memo: string | null = null;
+  let ledger: number | null = null;
   try {
     const transaction = (payment as Horizon.ServerApi.PaymentOperationRecord).transaction
       ? await payment.transaction()
@@ -153,6 +205,8 @@ async function mapPayment(
     if (transaction.memo_type === "text" && typeof transaction.memo === "string") {
       memo = transaction.memo;
     }
+    const ledgerAttr = (transaction as { ledger_attr?: unknown }).ledger_attr;
+    ledger = typeof ledgerAttr === "number" ? ledgerAttr : null;
   } catch {
     memo = null;
   }
@@ -167,6 +221,7 @@ async function mapPayment(
     asset,
     memo,
     createdAt: payment.created_at,
+    ledger,
   };
 }
 
@@ -189,8 +244,10 @@ export function buildUnsignedRefund(options: {
   destination: string;
   amount: string;
   memo: string;
+  asset?: InvoiceAsset;
   networkPassphrase?: string;
 }): RefundPlan {
+  const asset = options.asset ?? "XLM";
   const passphrase = options.networkPassphrase || config.networkPassphrase || Networks.TESTNET;
   const account = new Account(options.sourcePublicKey, options.sequence);
   const tx = new TransactionBuilder(account, {
@@ -200,7 +257,7 @@ export function buildUnsignedRefund(options: {
     .addOperation(
       Operation.payment({
         destination: options.destination,
-        asset: Asset.native(),
+        asset: stellarAsset(asset),
         amount: options.amount,
       }),
     )
@@ -215,6 +272,7 @@ export function buildUnsignedRefund(options: {
   const xdr = tx.toXDR();
   return {
     amountXlm: options.amount,
+    asset,
     destination: options.destination,
     memo: options.memo,
     xdr,
@@ -223,6 +281,7 @@ export function buildUnsignedRefund(options: {
       destination: options.destination,
       amount: options.amount,
       memo: options.memo,
+      ...sep7AssetParams(asset),
     }),
     note: "Unsigned refund prepared for seller review. StallPay does not sign or submit this transaction.",
   };
@@ -233,6 +292,7 @@ export async function prepareRefundPlan(options: {
   destination: string;
   amount: string;
   memo: string;
+  asset?: InvoiceAsset;
 }): Promise<RefundPlan> {
   try {
     const sequence = await loadSequenceNumber(options.sourcePublicKey);
@@ -241,6 +301,7 @@ export async function prepareRefundPlan(options: {
     const message = error instanceof Error ? error.message : "Could not load the merchant sequence";
     return {
       amountXlm: options.amount,
+      asset: options.asset ?? "XLM",
       destination: options.destination,
       memo: options.memo,
       xdr: null,
@@ -249,6 +310,7 @@ export async function prepareRefundPlan(options: {
         destination: options.destination,
         amount: options.amount,
         memo: options.memo,
+        ...sep7AssetParams(options.asset ?? "XLM"),
       }),
       note: `Unsigned XDR could not be built (${message}). The refund amount and destination are listed so the seller can review them. StallPay will not submit a refund.`,
     };

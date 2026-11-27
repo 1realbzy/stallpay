@@ -1,0 +1,175 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { assetLabel } from "./assets.ts";
+import type { MatchInput } from "./matcher.ts";
+import { explorerTxUrl } from "./stellar.ts";
+import { dataDir } from "./store.ts";
+import type { IncomingPayment, Invoice, ProofRecord } from "./types.ts";
+
+// Payment proof log. Horizon and Stellar RPC only keep recent history
+// (RPC events are kept for about 7 days), so StallPay keeps its own copy of
+// every payment it has seen: hash, explorer link, memo, asset, amount,
+// ledger, status and timestamps. Stored apart from store.json so a demo
+// ledger reset does not wipe the proof trail.
+export const proofsPath = path.join(dataDir, "proofs.json");
+
+const REFUND_PREFIX = "RF-";
+
+export function proofFromPayment(
+  payment: IncomingPayment,
+  invoices: Invoice[],
+  now: string,
+  existing?: ProofRecord,
+): ProofRecord {
+  const invoice = payment.invoiceId ? invoices.find((item) => item.id === payment.invoiceId) ?? null : null;
+  return {
+    id: `payment:${payment.id}`,
+    kind: "payment",
+    operationId: payment.id,
+    txHash: payment.transactionHash,
+    explorerUrl: explorerTxUrl(payment.transactionHash),
+    ledger: payment.ledger ?? existing?.ledger ?? null,
+    memo: payment.memo,
+    asset: payment.asset,
+    assetLabel: assetLabel(payment.asset),
+    amount: payment.amount,
+    from: payment.from,
+    to: payment.to,
+    status: payment.match,
+    detail: payment.match === "unmatched" ? payment.unmatchedReason ?? null : null,
+    invoiceId: payment.invoiceId,
+    invoiceMemo: invoice?.memo ?? existing?.invoiceMemo ?? null,
+    ledgerClosedAt: payment.createdAt,
+    firstRecordedAt: existing?.firstRecordedAt ?? now,
+    updatedAt: now,
+  };
+}
+
+// An outgoing payment from the merchant account. StallPay never signs these;
+// if the seller sends a refund from their own wallet, the proof is logged here.
+export function proofFromPayout(
+  payout: MatchInput,
+  invoices: Invoice[],
+  now: string,
+  existing?: ProofRecord,
+): ProofRecord {
+  const refundOf = payout.memo?.startsWith(REFUND_PREFIX) ? payout.memo.slice(REFUND_PREFIX.length) : null;
+  const invoice = refundOf ? invoices.find((item) => item.memo === refundOf) ?? null : null;
+  return {
+    id: `payout:${payout.id}`,
+    kind: "payout",
+    operationId: payout.id,
+    txHash: payout.transactionHash,
+    explorerUrl: explorerTxUrl(payout.transactionHash),
+    ledger: payout.ledger ?? existing?.ledger ?? null,
+    memo: payout.memo,
+    asset: payout.asset,
+    assetLabel: assetLabel(payout.asset),
+    amount: payout.amount,
+    from: payout.from,
+    to: payout.to,
+    status: invoice ? "refund_sent" : "sent",
+    detail: invoice ? `Refund for invoice memo ${invoice.memo}.` : null,
+    invoiceId: invoice?.id ?? existing?.invoiceId ?? null,
+    invoiceMemo: invoice?.memo ?? existing?.invoiceMemo ?? null,
+    ledgerClosedAt: payout.createdAt,
+    firstRecordedAt: existing?.firstRecordedAt ?? now,
+    updatedAt: now,
+  };
+}
+
+// Pure merge: add new proofs and refresh status on known ones (e.g. a payment
+// the seller later linked to an invoice). Never drops an existing proof.
+export function mergeProofs(
+  existing: ProofRecord[],
+  input: { payments?: IncomingPayment[]; payouts?: MatchInput[]; invoices: Invoice[] },
+  now = new Date().toISOString(),
+): { proofs: ProofRecord[]; added: number; updated: number } {
+  const byId = new Map(existing.map((proof) => [proof.id, proof]));
+  let added = 0;
+  let updated = 0;
+  const upsert = (next: ProofRecord) => {
+    const prior = byId.get(next.id);
+    if (!prior) {
+      byId.set(next.id, next);
+      added += 1;
+      return;
+    }
+    if (sameContent(prior, next)) return;
+    byId.set(next.id, next);
+    updated += 1;
+  };
+  for (const payment of input.payments ?? []) {
+    upsert(proofFromPayment(payment, input.invoices, now, byId.get(`payment:${payment.id}`)));
+  }
+  for (const payout of input.payouts ?? []) {
+    upsert(proofFromPayout(payout, input.invoices, now, byId.get(`payout:${payout.id}`)));
+  }
+  const proofs = [...byId.values()].sort(
+    (a, b) => a.ledgerClosedAt.localeCompare(b.ledgerClosedAt) || a.operationId.localeCompare(b.operationId),
+  );
+  return { proofs, added, updated };
+}
+
+function sameContent(a: ProofRecord, b: ProofRecord): boolean {
+  const strip = (proof: ProofRecord) => ({ ...proof, updatedAt: "", firstRecordedAt: "" });
+  return JSON.stringify(strip(a)) === JSON.stringify(strip(b));
+}
+
+export async function loadProofs(file = proofsPath): Promise<ProofRecord[]> {
+  try {
+    const parsed = JSON.parse(await readFile(file, "utf8")) as { proofs?: ProofRecord[] };
+    return parsed.proofs ?? [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+export async function saveProofs(proofs: ProofRecord[], file = proofsPath): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  await writeFile(temp, JSON.stringify({ network: "testnet", proofs }, null, 2) + "\n", "utf8");
+  await rename(temp, file);
+}
+
+export async function recordProofs(
+  input: { payments?: IncomingPayment[]; payouts?: MatchInput[]; invoices: Invoice[] },
+  file = proofsPath,
+): Promise<{ added: number; updated: number; total: number }> {
+  const existing = await loadProofs(file);
+  const merged = mergeProofs(existing, input);
+  if (merged.added > 0 || merged.updated > 0) await saveProofs(merged.proofs, file);
+  return { added: merged.added, updated: merged.updated, total: merged.proofs.length };
+}
+
+// Older payments were stored before StallPay kept the ledger number. Look it
+// up once per transaction and save it, so the proof row is complete.
+export async function fillMissingLedgers(
+  lookup: (txHash: string) => Promise<number | null>,
+  file = proofsPath,
+  limit = 20,
+): Promise<number> {
+  const proofs = await loadProofs(file);
+  const missing = proofs.filter((proof) => proof.ledger == null).slice(0, limit);
+  if (missing.length === 0) return 0;
+  const cache = new Map<string, number | null>();
+  let filled = 0;
+  for (const proof of missing) {
+    if (!cache.has(proof.txHash)) {
+      try {
+        cache.set(proof.txHash, await lookup(proof.txHash));
+      } catch {
+        cache.set(proof.txHash, null);
+      }
+    }
+    const ledger = cache.get(proof.txHash) ?? null;
+    if (ledger != null) {
+      proof.ledger = ledger;
+      proof.updatedAt = new Date().toISOString();
+      filled += 1;
+    }
+  }
+  if (filled > 0) await saveProofs(proofs, file);
+  return filled;
+}

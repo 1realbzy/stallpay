@@ -12,6 +12,9 @@ The shop in the demo is Tropi Twist: bottled juice at GHS 15, ordered over Whats
 - Lets the seller review and edit items and quantities, and flags low-confidence or unknown items.
 - Prices from a catalogue, not from a number the customer typed. The invoice, memo and QR are created only after the seller confirms.
 - Converts cedis to XLM at a fixed demo rate: 15 GHS = 1 XLM, so one bottle is 1 XLM.
+- Can price an invoice in testnet USDC instead (Circle's testnet issuer), at a fixed demo rate of 12 GHS = 1 USDC. The SEP-7 link then carries `asset_code` and `asset_issuer`.
+- Matches a payment to an invoice by memo, asset and amount. A payment in the wrong asset, or a "USDC" from any other issuer, stays unmatched with a stated reason.
+- Keeps a payment proof log in `data/proofs.json`: hash, explorer link, ledger, memo, asset, amount, status and timestamps for every payment it syncs.
 - After confirm, generates a short WhatsApp reply to paste back into the existing chat (items, GHS total, XLM amount, memo, SEP-7 link, and a note about the QR), with a copy button.
 - Funds a merchant and a buyer account on Testnet with Friendbot.
 - Lets you simulate a buyer payment with `npm run pay` or a labelled button in the dashboard.
@@ -67,9 +70,63 @@ npm run sync
 
 # Run one agent cycle (sync Horizon, decide, queue proposals)
 npm run agent
+
+# Open USDC trustlines on the merchant and buyer accounts (safe to rerun)
+npm run trustline
+
+# Pay a USDC invoice (it uses the invoice's asset automatically)
+npm run pay -- --memo SP-XXXXXXXX
+
+# Send XLM to a USDC invoice's memo (wrong asset, stays unmatched)
+npm run pay -- --memo SP-XXXXXXXX --asset XLM --amount 1.25
+
+# Print the payment proof log
+npm run proofs
+
+# USDC walk-through (needs trustlines and faucet USDC on the buyer)
+npm run demo:usdc
+
+# Type-check
+npm run typecheck
 ```
 
 The dashboard can do the same demo payments so you do not need two browsers on stage. The exception ledger is the agent's to-do list; pending proposals appear in the approval queue.
+
+## Testnet USDC
+
+StallPay uses Circle's USDC on Stellar Testnet:
+
+- Asset code `USDC`
+- Issuer `GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5` (from [Circle's USDC contract addresses](https://developers.circle.com/stablecoins/usdc-contract-addresses))
+
+Testnet USDC has no real value. The GHS to USDC rate (`GHS_PER_USDC`, default 12) is a demo number, not a live rate.
+
+To demo a USDC payment:
+
+1. `npm run trustline`. This opens a USDC trustline on both the merchant and the buyer account. Each trustline locks 0.5 XLM of reserve.
+2. **Manual step:** fund the buyer with testnet USDC from the [Circle faucet](https://faucet.circle.com). Pick Stellar Testnet and paste the buyer address that `npm run trustline` prints. The faucet gives 20 USDC per address every 2 hours. StallPay does not do this step for you.
+3. In the dashboard, review an order, pick "USDC (Circle Testnet)" under "Ask the customer to pay in", and confirm. Or run `npm run demo:usdc`.
+4. Click "Simulate exact payment". The invoice moves to paid and the payment shows in the proof log.
+5. Optional: click "Simulate XLM sent to this memo". It lands in Unmatched with the reason "is a USDC invoice, but this payment is XLM".
+
+Without step 2, a USDC demo payment fails with `op_underfunded` and the dashboard says what is missing. The matching rules themselves are covered by unit tests with mocked payments (`tests/usdc.test.ts`), so they do not need faucet funds.
+
+Field names: invoices still use `amountXlm` and `paidXlm` from the XLM-only version. They hold the amount in the invoice's own asset (`asset` is `XLM` or `USDC`).
+
+## Payment proof log
+
+Horizon and Stellar RPC do not keep history forever (RPC keeps events for about 7 days), so StallPay keeps its own record. Every sync writes one row per payment to `data/proofs.json`:
+
+- kind (`payment` in, or `payout` out of the merchant account, e.g. a refund the seller sent from their own wallet)
+- transaction hash and stellar.expert testnet link
+- ledger number and ledger close time
+- memo, asset, amount, sender and receiver
+- status (`paid`, `underpaid`, `overpaid`, `unmatched`, `sent`, `refund_sent`) and, for unmatched, the reason
+- when StallPay first recorded it and when it last changed
+
+Rows are never deleted. A demo ledger reset (`npm run demo`) clears invoices but keeps proofs. If the seller later links an unmatched payment to an invoice, its row is updated, not duplicated. Older rows without a ledger number get it looked up on the next sync.
+
+See it at `GET /api/proofs`, in the "Payment proofs" table on the dashboard, or with `npm run proofs`. `data/` is gitignored, so proofs stay on the machine running StallPay.
 
 ## Why this is an agent
 
@@ -81,7 +138,7 @@ The loop is not just a status badge. It observes new Testnet payments, decides a
 Hi, please I want 2 Tropi Twist pineapple and 1 mango. Deliver to East Legon. Thanks
 ```
 
-That should become 2 pineapple + 1 mango = GHS 45 = 3 XLM. In the dashboard, review the items, click Confirm, then copy the WhatsApp reply into the chat.
+That should become 2 pineapple + 1 mango = GHS 45 = 3 XLM (or 3.75 USDC at the USDC demo rate). In the dashboard, review the items, click Confirm, then copy the WhatsApp reply into the chat.
 
 ## Optional LLM fallback
 

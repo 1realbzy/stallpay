@@ -9,6 +9,8 @@
     "outDir": "dist",
     "rootDir": ".",
     "resolveJsonModule": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
     "types": ["node"]
   },
   "include": ["src/**/*", "scripts/**/*", "tests/**/*"]

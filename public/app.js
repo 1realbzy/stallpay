@@ -10,6 +10,7 @@ const invoiceEmpty = document.getElementById("invoice-empty");
 let currentInvoiceId = null;
 let catalogue = [];
 let ghsPerXlm = 15;
+let ghsPerUsdc = 12;
 let draft = null;
 
 document.getElementById("sample-btn").addEventListener("click", () => {
@@ -33,7 +34,9 @@ async function reviewOrder() {
     });
     catalogue = response.catalogue || catalogue;
     ghsPerXlm = response.ghsPerXlm || ghsPerXlm;
+    ghsPerUsdc = response.ghsPerUsdc || ghsPerUsdc;
     draft = {
+      asset: "XLM",
       text: orderText.value,
       note: response.parsed.note || "",
       parseMethod: response.parsed.method,
@@ -117,12 +120,21 @@ function renderReview() {
     </div>
     <label for="review-note">Delivery note</label>
     <input id="review-note" type="text" value="${escapeHtml(draft.note)}" />
-    <p><strong>GHS ${totals.amountGhs}</strong> at the demo rate is <strong>${totals.amountXlm} XLM</strong>.</p>
+    <label for="review-asset">Ask the customer to pay in</label>
+    <select id="review-asset">
+      <option value="XLM" ${draft.asset === "XLM" ? "selected" : ""}>XLM (Testnet)</option>
+      <option value="USDC" ${draft.asset === "USDC" ? "selected" : ""}>USDC (Circle Testnet)</option>
+    </select>
+    <p><strong>GHS ${totals.amountGhs}</strong> at the demo rate is <strong>${totals.amount} ${draft.asset}</strong>.</p>
     <div class="row">
       <button type="button" id="confirm-btn" ${totals.ok ? "" : "disabled"}>Confirm and create invoice</button>
     </div>
   `;
 
+  document.getElementById("review-asset").addEventListener("change", (event) => {
+    draft.asset = event.target.value === "USDC" ? "USDC" : "XLM";
+    renderReview();
+  });
   preview.querySelectorAll("select[data-item], input[data-item]").forEach((field) => {
     field.addEventListener("change", onDraftFieldChange);
     field.addEventListener("input", onDraftFieldChange);
@@ -177,7 +189,8 @@ function reviewTotals() {
     }
     amountGhs += product.priceGhs * quantity;
   }
-  return { ok, amountGhs, amountXlm: ghsToXlm(amountGhs) };
+  const rate = draft.asset === "USDC" ? ghsPerUsdc : ghsPerXlm;
+  return { ok, amountGhs, amount: ghsToUnits(amountGhs, rate) };
 }
 
 async function confirmInvoice() {
@@ -196,6 +209,7 @@ async function confirmInvoice() {
         items: draft.items.map((item) => ({ productId: item.productId, quantity: Number(item.quantity) })),
         note: draft.note,
         parseMethod: draft.parseMethod,
+        asset: draft.asset,
       }),
     });
     currentInvoiceId = response.invoice.id;
@@ -216,6 +230,7 @@ async function refresh(options = {}) {
     const data = await api("/api/dashboard");
     catalogue = data.catalogue || catalogue;
     ghsPerXlm = data.ghsPerXlm || ghsPerXlm;
+    ghsPerUsdc = data.ghsPerUsdc || ghsPerUsdc;
     renderDashboard(data);
     if (currentInvoiceId) {
       const view = await api(`/api/invoices/${currentInvoiceId}`);
@@ -228,8 +243,11 @@ async function refresh(options = {}) {
 
 function renderDashboard(data) {
   document.getElementById("merchant-key").innerHTML = `<a href="${data.merchantExplorerUrl}" target="_blank" rel="noreferrer">${data.merchantPublicKey}</a>`;
-  document.getElementById("merchant-balance").textContent = `${data.balanceXlm} XLM`;
-  document.getElementById("rate-pill").textContent = `${data.ghsPerXlm} GHS = 1 XLM (demo rate)`;
+  document.getElementById("merchant-balance").textContent = data.hasUsdcTrustline
+    ? `${data.balanceXlm} XLM · ${data.balanceUsdc} USDC`
+    : `${data.balanceXlm} XLM · no USDC trustline (npm run trustline)`;
+  document.getElementById("rate-pill").textContent = `${data.ghsPerXlm} GHS = 1 XLM · ${data.ghsPerUsdc} GHS = 1 USDC (demo rates)`;
+  renderProofs(data.proofs || []);
   const s = data.summary;
   document.getElementById("summary-counts").innerHTML = [
     chip(s.underpaid, "underpaid", "underpaid"),
@@ -256,8 +274,8 @@ function renderDashboard(data) {
         (payment) => `<tr>
           <td>${new Date(payment.createdAt).toLocaleString()}</td>
           <td class="mono">${shorten(payment.from)}</td>
-          <td>${payment.amount} ${payment.asset}${todoLabel(payment.agentTodos)}</td>
-          <td class="mono">${payment.memo || "—"}</td>
+          <td>${payment.amount} ${assetName(payment.asset)}${todoLabel(payment.agentTodos)}</td>
+          <td class="mono">${escapeHtml(payment.memo || "—")}${payment.unmatchedReason ? `<br><span class="muted">${escapeHtml(payment.unmatchedReason)}</span>` : ""}</td>
           <td><a href="${payment.explorerUrl}" target="_blank" rel="noreferrer">View</a></td>
         </tr>`,
       )
@@ -283,15 +301,15 @@ function renderInvoiceRows(id, invoices, extra) {
     .map((invoice) => {
       const extraCell =
         extra === "owed"
-          ? `GHS ${formatGhs(invoice.owedGhs)}<br>${invoice.owedXlm} XLM`
+          ? `GHS ${formatGhs(invoice.owedGhs)}<br>${invoice.owedXlm} ${unitOf(invoice)}`
           : extra === "excess"
-            ? `GHS ${formatGhs(invoice.excessGhs)}<br>${invoice.excessXlm} XLM`
+            ? `GHS ${formatGhs(invoice.excessGhs)}<br>${invoice.excessXlm} ${unitOf(invoice)}`
             : `<span class="badge ${invoice.status}">${invoice.status}</span>`;
       return `<tr>
         <td class="mono">${invoice.memo}${todoLabel(invoice.agentTodos)}</td>
         <td>${invoice.items.map((item) => `${item.quantity} × ${item.name}`).join("<br>")}</td>
-        <td>${invoice.amountGhs} GHS<br>${invoice.amountXlm} XLM</td>
-        <td>${invoice.paidXlm} XLM</td>
+        <td>${invoice.amountGhs} GHS<br>${invoice.amountXlm} ${unitOf(invoice)}</td>
+        <td>${invoice.paidXlm} ${unitOf(invoice)}</td>
         <td>${extraCell}</td>
         <td><button class="secondary" data-open="${invoice.id}">Open</button></td>
       </tr>`;
@@ -312,18 +330,18 @@ function renderInvoice(view) {
   invoiceDetail.hidden = false;
   const owed =
     invoice.status === "underpaid"
-      ? `<p class="owed">Still owed: <strong>GHS ${formatGhs(invoice.owedGhs)}</strong> (${invoice.owedXlm} XLM).</p>`
+      ? `<p class="owed">Still owed: <strong>GHS ${formatGhs(invoice.owedGhs)}</strong> (${invoice.owedXlm} ${unitOf(invoice)}).</p>`
       : "";
   const excess =
     invoice.status === "overpaid"
-      ? `<p class="excess">Excess received: <strong>GHS ${formatGhs(invoice.excessGhs)}</strong> (${invoice.excessXlm} XLM).</p>`
+      ? `<p class="excess">Excess received: <strong>GHS ${formatGhs(invoice.excessGhs)}</strong> (${invoice.excessXlm} ${unitOf(invoice)}).</p>`
       : "";
   invoiceDetail.innerHTML = `
     <p><span class="badge ${invoice.status}">${invoice.status}</span> · parsed by ${invoice.parseMethod}</p>
     <ul class="item-list">
       ${invoice.items.map((item) => `<li>${item.quantity} × ${item.name} — GHS ${item.lineTotalGhs}</li>`).join("")}
     </ul>
-    <p><strong>GHS ${invoice.amountGhs}</strong> at the demo rate is <strong>${invoice.amountXlm} XLM</strong>.</p>
+    <p><strong>GHS ${invoice.amountGhs}</strong> at the demo rate is <strong>${invoice.amountXlm} ${unitOf(invoice)}</strong>.</p>
     ${owed}
     ${excess}
     <p>Memo: <span class="mono">${invoice.memo}</span></p>
@@ -353,6 +371,7 @@ function renderInvoice(view) {
       <button type="button" id="pay-exact">Simulate exact payment</button>
       <button type="button" class="secondary" id="pay-under">Simulate underpayment</button>
       <button type="button" class="secondary" id="pay-unmatched">Simulate unmatched payment</button>
+      <button type="button" class="secondary" id="pay-wrong-asset">Simulate ${otherAsset(invoice)} sent to this memo</button>
     </div>
     <div id="payment-links"></div>
     <div id="invoice-proposals">${(view.proposals || []).map(proposalCard).join("")}</div>
@@ -366,13 +385,16 @@ function renderInvoice(view) {
   document.getElementById("pay-exact").addEventListener("click", () => demoPay({ memo: invoice.memo }));
   document.getElementById("pay-under").addEventListener("click", () => demoPay({ memo: invoice.memo, amount: underAmount(invoice.amountXlm) }));
   document.getElementById("pay-unmatched").addEventListener("click", () => demoPay({ amount: "0.1", omitMemo: true }));
+  document.getElementById("pay-wrong-asset").addEventListener("click", () =>
+    demoPay({ memo: invoice.memo, amount: invoice.amountXlm, asset: otherAsset(invoice) }),
+  );
 
   const links = view.explorerPayments || [];
   if (links.length) {
     document.getElementById("payment-links").innerHTML =
       "<p>Matched transactions:</p><ul>" +
       links
-        .map((payment) => `<li class="mono"><a href="${payment.explorerUrl}" target="_blank" rel="noreferrer">${shorten(payment.transactionHash)}</a> · ${payment.amount} XLM · ${payment.match}</li>`)
+        .map((payment) => `<li class="mono"><a href="${payment.explorerUrl}" target="_blank" rel="noreferrer">${shorten(payment.transactionHash)}</a> · ${payment.amount} ${assetName(payment.asset)} · ${payment.match}</li>`)
         .join("") +
       "</ul>";
   }
@@ -408,10 +430,47 @@ function findCatalogue(id) {
   return catalogue.find((product) => product.id === id);
 }
 
-function ghsToXlm(amountGhs) {
-  if (!ghsPerXlm) return "0";
-  const xlm = amountGhs / ghsPerXlm;
-  return String(Number(xlm.toFixed(7)));
+function ghsToUnits(amountGhs, rate) {
+  if (!rate) return "0";
+  return String(Number((amountGhs / rate).toFixed(7)));
+}
+
+function unitOf(invoice) {
+  return invoice.asset === "USDC" ? "USDC" : "XLM";
+}
+
+function otherAsset(invoice) {
+  return invoice.asset === "USDC" ? "XLM" : "USDC";
+}
+
+function assetName(asset) {
+  if (!asset || asset === "XLM") return "XLM";
+  const [code, issuer] = String(asset).split(":");
+  if (code === "USDC" && issuer === "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5") return "USDC";
+  return issuer ? `${code} (${issuer.slice(0, 4)}…)` : code;
+}
+
+function renderProofs(proofs) {
+  const rows = document.getElementById("proof-rows");
+  if (!rows) return;
+  if (!proofs.length) {
+    rows.innerHTML = `<tr><td colspan="8" class="muted">No payments recorded yet. Every payment StallPay syncs from Horizon is logged here and in data/proofs.json.</td></tr>`;
+    return;
+  }
+  rows.innerHTML = proofs
+    .map(
+      (proof) => `<tr>
+        <td>${new Date(proof.ledgerClosedAt).toLocaleString()}</td>
+        <td>${escapeHtml(proof.kind)}</td>
+        <td><span class="badge ${escapeHtml(proof.status)}">${escapeHtml(proof.status)}</span>${proof.detail ? `<br><span class="muted">${escapeHtml(proof.detail)}</span>` : ""}</td>
+        <td>${escapeHtml(proof.amount)} ${escapeHtml(proof.assetLabel)}</td>
+        <td class="mono">${escapeHtml(proof.memo || "—")}</td>
+        <td class="mono">${proof.ledger ?? "—"}</td>
+        <td class="mono"><a href="${proof.explorerUrl}" target="_blank" rel="noreferrer">${shorten(proof.txHash)}</a></td>
+        <td>${new Date(proof.firstRecordedAt).toLocaleString()}</td>
+      </tr>`,
+    )
+    .join("");
 }
 
 function formatGhs(value) {
@@ -500,7 +559,7 @@ function proposalCard(proposal, actionable = false) {
     `<p>${escapeHtml(proposal.reason)}</p>`,
     proposal.message ? `<label>Draft message</label><textarea rows="8" readonly>${escapeHtml(proposal.message)}</textarea>` : "",
     proposal.refund
-      ? `<p>Refund ${escapeHtml(proposal.refund.amountXlm)} XLM to <span class="mono">${escapeHtml(proposal.refund.destination)}</span>. Memo ${escapeHtml(proposal.refund.memo)}.</p>
+      ? `<p>Refund ${escapeHtml(proposal.refund.amountXlm)} ${escapeHtml(proposal.refund.asset || "XLM")} to <span class="mono">${escapeHtml(proposal.refund.destination)}</span>. Memo ${escapeHtml(proposal.refund.memo)}.</p>
          <p class="muted">${escapeHtml(proposal.refund.note)}</p>
          ${proposal.refund.sep7Tx ? `<p class="sep7 mono">${escapeHtml(proposal.refund.sep7Tx)}</p>` : ""}
          ${proposal.refund.xdr ? `<p class="label">Unsigned XDR</p><pre class="xdr">${escapeHtml(proposal.refund.xdr)}</pre>` : ""}`

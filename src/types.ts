@@ -1,3 +1,5 @@
+import type { InvoiceAsset } from "./assets.ts";
+
 export type InvoiceStatus = "unpaid" | "paid" | "underpaid" | "overpaid";
 export type PaymentMatch = "paid" | "underpaid" | "overpaid" | "unmatched";
 
@@ -17,8 +19,12 @@ export type Invoice = {
   customerNote: string;
   items: InvoiceItem[];
   amountGhs: number;
+  // amountXlm and paidXlm hold amounts in the invoice's asset (XLM or USDC).
+  // The names are kept from the XLM-only version so old data/store.json files still load.
   amountXlm: string;
-  asset: "XLM";
+  asset: InvoiceAsset;
+  // GHS per one unit of the invoice asset at creation time (demo rate). Missing on old invoices.
+  ghsPerUnit?: number;
   status: InvoiceStatus;
   paidXlm: string;
   paymentIds: string[];
@@ -37,8 +43,37 @@ export type IncomingPayment = {
   asset: string;
   memo: string | null;
   createdAt: string;
+  ledger?: number | null;
   match: PaymentMatch;
   invoiceId: string | null;
+  // Why a payment stayed unmatched (no memo, unknown memo, wrong asset, ...).
+  unmatchedReason?: string | null;
+};
+
+export type ProofKind = "payment" | "payout";
+
+// One proof row per Stellar payment operation StallPay has seen.
+// Kept in data/proofs.json so it outlives Horizon/RPC retention and ledger resets.
+export type ProofRecord = {
+  id: string;
+  kind: ProofKind;
+  operationId: string;
+  txHash: string;
+  explorerUrl: string;
+  ledger: number | null;
+  memo: string | null;
+  asset: string;
+  assetLabel: string;
+  amount: string;
+  from: string;
+  to: string;
+  status: string;
+  detail: string | null;
+  invoiceId: string | null;
+  invoiceMemo: string | null;
+  ledgerClosedAt: string;
+  firstRecordedAt: string;
+  updatedAt: string;
 };
 
 export type StoreData = {
@@ -81,6 +116,7 @@ export type RankedMatch = {
 
 export type RefundPlan = {
   amountXlm: string;
+  asset?: InvoiceAsset;
   destination: string;
   memo: string;
   xdr: string | null;

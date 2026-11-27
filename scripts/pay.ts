@@ -12,10 +12,11 @@ const result = await simulateBuyerPayment({
   memo: arg("memo"),
   amount: arg("amount"),
   omitMemo: has("omit-memo"),
+  asset: arg("asset"),
 });
 
 console.log(`Submitted Testnet payment ${result.hash}`);
-console.log(`Amount: ${result.amount} XLM`);
+console.log(`Amount: ${result.amount} ${result.asset}`);
 console.log(`Memo: ${result.memo ?? "(none)"}`);
 console.log(result.explorerUrl);
 

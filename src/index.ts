@@ -12,10 +12,12 @@ import {
   dashboard,
   invoiceView,
   parseAndPrice,
+  refreshProofs,
   simulateBuyerPayment,
   syncPayments,
 } from "./invoices.ts";
 import { ROOT_DIR } from "./config.ts";
+import { loadProofs, proofsPath } from "./proofs.ts";
 
 requireSecrets();
 
@@ -30,6 +32,22 @@ app.get("/api/health", (_req, res) => {
 app.get("/api/dashboard", async (_req, res) => {
   try {
     res.json(await dashboard());
+  } catch (error) {
+    res.status(500).json({ error: messageOf(error) });
+  }
+});
+
+// Payment proof log: every payment StallPay has seen, newest first.
+// Kept in data/proofs.json because Horizon/RPC history does not last forever.
+app.get("/api/proofs", async (_req, res) => {
+  try {
+    const proofs = (await loadProofs()).reverse();
+    res.json({
+      network: "testnet",
+      count: proofs.length,
+      storedIn: path.relative(ROOT_DIR, proofsPath),
+      proofs,
+    });
   } catch (error) {
     res.status(500).json({ error: messageOf(error) });
   }
@@ -58,6 +76,7 @@ app.post("/api/invoices", async (req, res) => {
       items,
       note: req.body?.note != null ? String(req.body.note) : undefined,
       parseMethod: req.body?.parseMethod === "llm" ? "llm" : "regex",
+      asset: req.body?.asset != null ? String(req.body.asset) : "XLM",
     });
     const view = await invoiceView(invoice.id);
     res.status(201).json(view);
@@ -121,6 +140,7 @@ app.post("/api/agent/proposals/:id/approve", async (req, res) => {
     });
     let followUp = null;
     if (proposal.type === "suggest_match") {
+      await refreshProofs();
       followUp = await runAgentOnce();
     }
     res.json({ proposal, followUp: followUp ? { proposed: followUp.proposed, ranAt: followUp.ranAt } : null });
@@ -144,6 +164,7 @@ app.post("/api/demo-pay", async (req, res) => {
       memo: req.body?.memo ? String(req.body.memo) : undefined,
       amount: req.body?.amount ? String(req.body.amount) : undefined,
       omitMemo: Boolean(req.body?.omitMemo),
+      asset: req.body?.asset ? String(req.body.asset) : undefined,
     });
     // Give Horizon a moment, then sync so the UI can refresh in one step.
     await wait(2000);

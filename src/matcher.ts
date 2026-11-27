@@ -1,4 +1,6 @@
+import { assetKey, assetLabel } from "./assets.ts";
 import { addXlm, compareXlm, subtractXlm, xlmToGhs } from "./catalogue.ts";
+import { MEMO_PREFIX } from "./memo.ts";
 import type { IncomingPayment, Invoice, InvoiceStatus, PaymentMatch } from "./types.ts";
 
 export type InvoiceBalances = {
@@ -28,6 +30,7 @@ export type MatchInput = {
   asset: string;
   memo: string | null;
   createdAt: string;
+  ledger?: number | null;
 };
 
 export type MatchResult = {
@@ -55,18 +58,37 @@ export function applyPayment(
     ...incoming,
     match: "unmatched",
     invoiceId: null,
+    unmatchedReason: null,
   };
+  const unmatched = (reason: string): MatchResult => ({
+    payment: { ...base, unmatchedReason: reason },
+    invoice: null,
+    invoices: nextInvoices,
+  });
 
-  if (incoming.to !== merchantPublicKey || incoming.asset !== "XLM") {
-    return { payment: base, invoice: null, invoices: nextInvoices };
+  if (incoming.to !== merchantPublicKey) {
+    return unmatched("Not paid to the merchant account.");
+  }
+  if (!incoming.memo) {
+    return unmatched("No memo on the payment.");
+  }
+  if (!incoming.memo.startsWith(MEMO_PREFIX)) {
+    return unmatched(`Memo ${incoming.memo} is not a StallPay ${MEMO_PREFIX} memo.`);
   }
 
-  const invoice = incoming.memo
-    ? nextInvoices.find((item) => item.memo === incoming.memo) ?? null
-    : null;
-
+  const invoice = nextInvoices.find((item) => item.memo === incoming.memo) ?? null;
   if (!invoice) {
-    return { payment: base, invoice: null, invoices: nextInvoices };
+    return unmatched(`No invoice has memo ${incoming.memo}.`);
+  }
+
+  // Memo finds the invoice, but the asset must match too. A USDC payment never
+  // counts toward an XLM invoice (or the other way round), and USDC must come
+  // from Circle's testnet issuer, not any asset that happens to be called USDC.
+  const expectedAsset = assetKey(invoice.asset ?? "XLM");
+  if (incoming.asset !== expectedAsset) {
+    return unmatched(
+      `Memo ${incoming.memo} is a ${assetLabel(expectedAsset)} invoice, but this payment is ${assetLabel(incoming.asset)}.`,
+    );
   }
 
   invoice.paymentIds.push(incoming.id);
@@ -109,12 +131,15 @@ export function summarise(invoices: Invoice[], payments: IncomingPayment[]) {
   return counts;
 }
 
+// ghsPerXlm is the fallback rate. Invoices created since USDC support carry
+// their own ghsPerUnit, so a USDC invoice converts at the USDC demo rate.
 export function invoiceBalances(invoice: Invoice, ghsPerXlm: number): InvoiceBalances {
+  const rate = invoice.ghsPerUnit ?? ghsPerXlm;
   if (invoice.status === "underpaid") {
     const owedXlm = subtractXlm(invoice.amountXlm, invoice.paidXlm);
     return {
       owedXlm,
-      owedGhs: xlmToGhs(owedXlm, ghsPerXlm),
+      owedGhs: xlmToGhs(owedXlm, rate),
       excessXlm: "0",
       excessGhs: 0,
     };
@@ -125,7 +150,7 @@ export function invoiceBalances(invoice: Invoice, ghsPerXlm: number): InvoiceBal
       owedXlm: "0",
       owedGhs: 0,
       excessXlm,
-      excessGhs: xlmToGhs(excessXlm, ghsPerXlm),
+      excessGhs: xlmToGhs(excessXlm, rate),
     };
   }
   return { owedXlm: "0", owedGhs: 0, excessXlm: "0", excessGhs: 0 };
@@ -157,13 +182,16 @@ export function linkPaymentToInvoice(
   if (payment.match !== "unmatched" || payment.invoiceId) {
     throw new Error("Only unmatched payments can be linked to an invoice");
   }
-  if (payment.asset !== "XLM") {
-    throw new Error("This MVP can only link native XLM payments");
-  }
 
   const nextInvoices = invoices.map((invoice) => ({ ...invoice, paymentIds: [...invoice.paymentIds] }));
   const invoice = nextInvoices.find((item) => item.id === invoiceId);
   if (!invoice) throw new Error("Invoice not found");
+  const expectedAsset = assetKey(invoice.asset ?? "XLM");
+  if (payment.asset !== expectedAsset) {
+    throw new Error(
+      `Cannot link a ${assetLabel(payment.asset)} payment to a ${assetLabel(expectedAsset)} invoice`,
+    );
+  }
 
   invoice.paymentIds.push(payment.id);
   invoice.paidXlm = addXlm(invoice.paidXlm, payment.amount);
@@ -176,6 +204,7 @@ export function linkPaymentToInvoice(
           ...item,
           match: (invoice.status === "unpaid" ? "unmatched" : invoice.status) as IncomingPayment["match"],
           invoiceId: invoice.id,
+          unmatchedReason: null,
         }
       : item,
   );

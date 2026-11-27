@@ -13,7 +13,11 @@
     "sync": "tsx scripts/sync.ts",
     "agent": "tsx scripts/agent.ts",
     "demo": "tsx scripts/demo.ts",
-    "test": "tsx --test tests/*.test.ts"
+    "demo:usdc": "tsx scripts/demo-usdc.ts",
+    "trustline": "tsx scripts/trustline.ts",
+    "proofs": "tsx scripts/proofs.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json"
   },
   "engines": {
     "node": ">=20"

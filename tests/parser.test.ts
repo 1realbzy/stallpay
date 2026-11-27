@@ -87,6 +87,10 @@ describe("parseOrder", () => {
         method: "llm",
         note: "",
         amountGhs: 999,
+        confidence: "high",
+        needsReview: false,
+        flags: [],
+        unknownMentions: [],
         items: [
           {
             productId: "pineapple",
@@ -94,6 +98,8 @@ describe("parseOrder", () => {
             quantity: 2,
             unitPriceGhs: 15,
             lineTotalGhs: 30,
+            confidence: "high",
+            flags: [],
           },
         ],
       }),

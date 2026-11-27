@@ -20,7 +20,7 @@
       </div>
       <div class="pill-stack">
         <span class="pill warn">Testnet only. No real customer funds.</span>
-        <span class="pill" id="rate-pill">15 GHS = 1 XLM (demo rate)</span>
+        <span class="pill" id="rate-pill">15 GHS = 1 XLM · 12 GHS = 1 USDC (demo rates)</span>
       </div>
     </header>
 
@@ -202,6 +202,40 @@
           </thead>
           <tbody id="activity-rows">
             <tr><td colspan="4" class="muted">No agent decisions yet. Sync Horizon or wait for the background loop.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" id="proofs-card">
+      <div class="row spread">
+        <div>
+          <h2>Payment proofs</h2>
+          <p class="muted">
+            Every payment StallPay has synced from Stellar Testnet, with its
+            transaction hash, ledger and explorer link. Saved in
+            <span class="mono">data/proofs.json</span> (also at
+            <a href="/api/proofs" target="_blank" rel="noreferrer">/api/proofs</a>)
+            because Horizon and RPC history does not last forever.
+          </p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Ledger time</th>
+              <th>Kind</th>
+              <th>Status</th>
+              <th>Amount</th>
+              <th>Memo</th>
+              <th>Ledger</th>
+              <th>Transaction</th>
+              <th>Recorded</th>
+            </tr>
+          </thead>
+          <tbody id="proof-rows">
+            <tr><td colspan="8" class="muted">No payments recorded yet.</td></tr>
           </tbody>
         </table>
       </div>

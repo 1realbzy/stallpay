@@ -1,3 +1,4 @@
+import { assetKey, assetLabel, type InvoiceAsset } from "./assets.ts";
 import { compareXlm } from "./catalogue.ts";
 import { formatDelay } from "./agentPolicy.ts";
 import { invoiceBalances } from "./matcher.ts";
@@ -37,6 +38,7 @@ export type AgentDecision = {
   message?: string;
   chaseCount?: number;
   refundAmountXlm?: string;
+  refundAsset?: InvoiceAsset;
   refundDestination?: string;
   refundMemo?: string;
   matches?: RankedMatch[];
@@ -148,7 +150,7 @@ function decideUnderpaid(observation: AgentObservation): AgentDecision {
   return {
     action: "draft_reminder",
     kind: "message",
-    reason: `${when} ${invoice.paidXlm} XLM arrived against ${invoice.amountXlm} XLM (memo ${invoice.memo}), so GHS ${balances.owedGhs} (${balances.owedXlm} XLM) is still owed. Draft reminder #${chaseCount} and, after the seller approves it, schedule a re-chase in ${delay}.`,
+    reason: `${when} ${invoice.paidXlm} ${assetLabel(invoice.asset)} arrived against ${invoice.amountXlm} ${assetLabel(invoice.asset)} (memo ${invoice.memo}), so GHS ${balances.owedGhs} (${balances.owedXlm} ${assetLabel(invoice.asset)}) is still owed. Draft reminder #${chaseCount} and, after the seller approves it, schedule a re-chase in ${delay}.`,
     decidedBy: "rules",
     requiresApproval: true,
     invoiceId: invoice.id,
@@ -158,6 +160,7 @@ function decideUnderpaid(observation: AgentObservation): AgentDecision {
       memo: invoice.memo,
       amountGhs: invoice.amountGhs,
       amountXlm: invoice.amountXlm,
+      asset: assetLabel(invoice.asset),
       paidXlm: invoice.paidXlm,
       owedGhs: balances.owedGhs,
       owedXlm: balances.owedXlm,
@@ -184,13 +187,14 @@ function decideOverpaid(observation: AgentObservation): AgentDecision {
   return {
     action: "propose_refund",
     kind: "money",
-    reason: `Memo ${invoice.memo} is overpaid: ${invoice.paidXlm} XLM arrived against ${invoice.amountXlm} XLM, so ${balances.excessXlm} XLM (GHS ${balances.excessGhs}) should go back to ${shorten(payer)}. Build an unsigned refund transaction for the seller to review. StallPay will not sign or submit it.`,
+    reason: `Memo ${invoice.memo} is overpaid: ${invoice.paidXlm} ${assetLabel(invoice.asset)} arrived against ${invoice.amountXlm} ${assetLabel(invoice.asset)}, so ${balances.excessXlm} ${assetLabel(invoice.asset)} (GHS ${balances.excessGhs}) should go back to ${shorten(payer)}. Build an unsigned refund transaction for the seller to review. StallPay will not sign or submit it.`,
     decidedBy: "rules",
     requiresApproval: true,
     invoiceId: invoice.id,
     paymentId: invoice.paymentIds.at(-1) ?? null,
     fingerprint,
     refundAmountXlm: balances.excessXlm,
+    refundAsset: invoice.asset ?? "XLM",
     refundDestination: payer,
     refundMemo,
   };
@@ -207,7 +211,7 @@ function decideUnmatched(observation: AgentObservation): AgentDecision {
   if (matches.length === 0) {
     return noop(
       observation,
-      `Payment ${payment.id} has no memo match and no likely open invoice (amount ${payment.amount} XLM). It stays unmatched on the exception ledger.`,
+      `Payment ${payment.id} has no memo match and no likely open invoice (amount ${payment.amount} ${assetLabel(payment.asset)}). It stays unmatched on the exception ledger.`,
       fingerprint,
     );
   }
@@ -239,7 +243,7 @@ function decidePaid(observation: AgentObservation): AgentDecision {
   return {
     action: "draft_receipt",
     kind: "message",
-    reason: `Memo ${invoice.memo} is paid in full (${invoice.paidXlm} XLM). Mark it settled once the seller approves, and draft a thank-you receipt to paste back into the chat.`,
+    reason: `Memo ${invoice.memo} is paid in full (${invoice.paidXlm} ${assetLabel(invoice.asset)}). Mark it settled once the seller approves, and draft a thank-you receipt to paste back into the chat.`,
     decidedBy: "rules",
     requiresApproval: true,
     invoiceId: invoice.id,
@@ -249,6 +253,7 @@ function decidePaid(observation: AgentObservation): AgentDecision {
       items: invoice.items,
       amountGhs: invoice.amountGhs,
       amountXlm: invoice.amountXlm,
+      asset: assetLabel(invoice.asset),
       paidXlm: invoice.paidXlm,
       memo: invoice.memo,
     }),
@@ -266,6 +271,8 @@ export function rankInvoiceMatches(
 
   for (const invoice of invoices) {
     if (invoice.status !== "unpaid" && invoice.status !== "underpaid") continue;
+    // Only suggest invoices priced in the same asset as the payment.
+    if (assetKey(invoice.asset ?? "XLM") !== payment.asset) continue;
     const expected = invoice.status === "unpaid" ? invoice.amountXlm : invoiceBalances(invoice, 15).owedXlm;
     let score = 0;
     const reasons: string[] = [];
@@ -274,16 +281,16 @@ export function rankInvoiceMatches(
       score += 100;
       reasons.push(
         invoice.status === "underpaid"
-          ? `the ${payment.amount} XLM amount matches the ${expected} XLM still owed`
-          : `the ${payment.amount} XLM amount matches the unpaid invoice total`,
+          ? `the ${payment.amount} ${assetLabel(payment.asset)} amount matches the ${expected} ${assetLabel(payment.asset)} still owed`
+          : `the ${payment.amount} ${assetLabel(payment.asset)} amount matches the unpaid invoice total`,
       );
     } else if (amountCloseness(payment.amount, expected) >= 0.5) {
       const closeness = amountCloseness(payment.amount, expected);
       score += Math.round(40 * closeness);
-      reasons.push(`the ${payment.amount} XLM amount is close to the ${expected} XLM still expected`);
+      reasons.push(`the ${payment.amount} ${assetLabel(payment.asset)} amount is close to the ${expected} ${assetLabel(payment.asset)} still expected`);
     } else {
       score += 5;
-      reasons.push(`it is still an open invoice, though the amount (${payment.amount} vs ${expected} XLM) does not match closely`);
+      reasons.push(`it is still an open invoice, though the amount (${payment.amount} vs ${expected} ${assetLabel(payment.asset)}) does not match closely`);
     }
 
     const created = Date.parse(invoice.createdAt) || payTime;

@@ -1,7 +1,7 @@
 import dotenv from "dotenv";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_GHS_PER_XLM } from "./catalogue.ts";
+import { DEFAULT_GHS_PER_USDC, DEFAULT_GHS_PER_XLM } from "./catalogue.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 dotenv.config({ path: path.join(root, ".env") });
@@ -15,6 +15,7 @@ export const config = {
   merchantSecret: process.env.MERCHANT_SECRET || "",
   buyerSecret: process.env.BUYER_SECRET || "",
   ghsPerXlm: Number(process.env.GHS_PER_XLM || DEFAULT_GHS_PER_XLM),
+  ghsPerUsdc: Number(process.env.GHS_PER_USDC || DEFAULT_GHS_PER_USDC),
   port: Number(process.env.PORT || 3000),
   pollMs: Number(process.env.POLL_MS || 4000),
   llmApiKey: process.env.STALLPAY_LLM_KEY || process.env.OPENAI_API_KEY || "",

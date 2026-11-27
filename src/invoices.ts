@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { assetLabel, parseInvoiceAsset, sep7AssetParams, type InvoiceAsset } from "./assets.ts";
+import { fillMissingLedgers, loadProofs, recordProofs } from "./proofs.ts";
 import { ghsToXlm, publicCatalogue, roundCedis } from "./catalogue.ts";
 import { config } from "./config.ts";
 import { parseWithLlm } from "./llm.ts";
@@ -20,9 +22,10 @@ import {
   fetchNewPayments,
   fundWithFriendbot,
   latestPaymentCursor,
-  loadBalanceXlm,
+  loadBalances,
   merchantKeypair,
   sendPayment,
+  transactionLedger,
 } from "./stellar.ts";
 import type { Invoice, InvoiceItem } from "./types.ts";
 
@@ -31,7 +34,12 @@ export type ConfirmInvoiceInput = {
   items: { productId?: string; name?: string; quantity?: number }[];
   note?: string;
   parseMethod?: "regex" | "llm";
+  asset?: InvoiceAsset | string;
 };
+
+export function ghsRateFor(asset: InvoiceAsset): number {
+  return asset === "USDC" ? config.ghsPerUsdc : config.ghsPerXlm;
+}
 
 export async function parseAndPrice(text: string) {
   const parsed = await parseOrder(text, {
@@ -45,15 +53,18 @@ export async function parseAndPrice(text: string) {
       : undefined,
   });
   const amountXlm = parsed.ok ? ghsToXlm(parsed.amountGhs, config.ghsPerXlm) : "0";
+  const amountUsdc = parsed.ok ? ghsToXlm(parsed.amountGhs, config.ghsPerUsdc) : "0";
   return {
     parsed,
     amountXlm,
+    amountUsdc,
     ghsPerXlm: config.ghsPerXlm,
+    ghsPerUsdc: config.ghsPerUsdc,
     catalogue: publicCatalogue(),
   };
 }
 
-export async function createInvoice(text: string): Promise<Invoice> {
+export async function createInvoice(text: string, asset: InvoiceAsset = "XLM"): Promise<Invoice> {
   const { parsed } = await parseAndPrice(text);
   if (!parsed.ok) {
     throw new Error(parsed.error || "Could not parse that order");
@@ -63,6 +74,7 @@ export async function createInvoice(text: string): Promise<Invoice> {
     items: parsed.items,
     note: parsed.note,
     parseMethod: parsed.method,
+    asset,
   });
 }
 
@@ -73,7 +85,10 @@ export async function confirmInvoice(input: ConfirmInvoiceInput): Promise<Invoic
   }
 
   const amountGhs = roundCedis(priced.reduce((sum, item) => sum + item.lineTotalGhs, 0));
-  const amountXlm = ghsToXlm(amountGhs, config.ghsPerXlm);
+  const asset = parseInvoiceAsset(input.asset);
+  const ghsPerUnit = ghsRateFor(asset);
+  // Amount in the invoice asset (field name kept from the XLM-only version).
+  const amountXlm = ghsToXlm(amountGhs, ghsPerUnit);
   const items = toInvoiceItems(priced);
   const merchant = merchantKeypair().publicKey();
   let created: Invoice | undefined;
@@ -88,7 +103,8 @@ export async function confirmInvoice(input: ConfirmInvoiceInput): Promise<Invoic
       items,
       amountGhs,
       amountXlm,
-      asset: "XLM",
+      asset,
+      ghsPerUnit,
       status: "unpaid",
       paidXlm: "0",
       paymentIds: [],
@@ -96,6 +112,7 @@ export async function confirmInvoice(input: ConfirmInvoiceInput): Promise<Invoic
         destination: merchant,
         amount: amountXlm,
         memo,
+        ...sep7AssetParams(asset),
       }),
       parseMethod: input.parseMethod === "llm" ? "llm" : "regex",
     };
@@ -147,8 +164,10 @@ function toInvoiceItems(items: ParsedItem[]): InvoiceItem[] {
 
 export async function syncPayments() {
   const merchant = merchantKeypair().publicKey();
+  let payouts: Awaited<ReturnType<typeof fetchNewPayments>>["outgoing"] = [];
   const applied = await updateStore(async (store) => {
-    const { payments, cursor } = await fetchNewPayments(merchant, store.cursor);
+    const { payments, outgoing, cursor } = await fetchNewPayments(merchant, store.cursor);
+    payouts = outgoing;
     for (const incoming of payments) {
       if (store.payments.some((item) => item.id === incoming.id)) continue;
       const result = applyPayment(store.invoices, store.payments, incoming, merchant);
@@ -157,7 +176,10 @@ export async function syncPayments() {
     }
     if (cursor) store.cursor = cursor;
   });
+  const proofs = await recordProofs({ payments: applied.payments, payouts, invoices: applied.invoices });
+  await fillMissingLedgers(transactionLedger);
   return {
+    proofs,
     cursor: applied.cursor,
     summary: summarise(applied.invoices, applied.payments),
     invoices: applied.invoices,
@@ -169,8 +191,13 @@ export async function dashboard() {
   const store = await loadStore();
   const merchant = merchantKeypair().publicKey();
   let balanceXlm = "unknown";
+  let balanceUsdc: string | null = null;
+  let hasUsdcTrustline = false;
   try {
-    balanceXlm = await loadBalanceXlm(merchant);
+    const balances = await loadBalances(merchant);
+    balanceXlm = balances.xlm;
+    balanceUsdc = balances.usdc;
+    hasUsdcTrustline = balances.hasUsdcTrustline;
   } catch {
     balanceXlm = "unavailable";
   }
@@ -192,7 +219,10 @@ export async function dashboard() {
     merchantPublicKey: merchant,
     merchantExplorerUrl: explorerAccountUrl(merchant),
     balanceXlm,
+    balanceUsdc,
+    hasUsdcTrustline,
     ghsPerXlm: config.ghsPerXlm,
+    ghsPerUsdc: config.ghsPerUsdc,
     llmEnabled: Boolean(config.llmApiKey),
     network: "testnet",
     catalogue: publicCatalogue(),
@@ -204,6 +234,7 @@ export async function dashboard() {
       ...payment,
       explorerUrl: explorerTxUrl(payment.transactionHash),
     })),
+    proofs: (await loadProofs()).reverse(),
     agent,
   };
 }
@@ -212,6 +243,7 @@ export async function simulateBuyerPayment(options: {
   memo?: string;
   amount?: string;
   omitMemo?: boolean;
+  asset?: InvoiceAsset | string;
 }) {
   const store = await loadStore();
   const invoice = options.memo ? getInvoice(store, options.memo) : latestInvoice(store);
@@ -221,26 +253,48 @@ export async function simulateBuyerPayment(options: {
   const memo = options.omitMemo ? null : options.memo || invoice!.memo;
   const amount = options.amount || invoice?.amountXlm;
   if (!amount) throw new Error("Missing payment amount");
+  // Pay in the invoice's asset unless the caller forces one (e.g. to demo a wrong-asset payment).
+  const asset = options.asset ? parseInvoiceAsset(options.asset) : invoice?.asset ?? "XLM";
 
   const buyer = buyerKeypair();
   if (!(await accountExists(buyer.publicKey()))) {
     await fundWithFriendbot(buyer.publicKey());
   }
 
-  const { hash } = await sendPayment({
-    sourceSecret: config.buyerSecret,
-    destination: merchantKeypair().publicKey(),
-    amount,
-    memo,
-  });
+  let hash: string;
+  try {
+    ({ hash } = await sendPayment({
+      sourceSecret: config.buyerSecret,
+      destination: merchantKeypair().publicKey(),
+      amount,
+      memo,
+      asset,
+    }));
+  } catch (error) {
+    if (asset === "USDC") {
+      const codes = resultCodes(error);
+      throw new Error(
+        `USDC payment failed${codes ? ` (${codes})` : ""}. Both accounts need a USDC trustline (npm run trustline) and the buyer needs testnet USDC from https://faucet.circle.com (Stellar Testnet).`,
+      );
+    }
+    throw error;
+  }
 
   return {
     hash,
     memo,
     amount,
+    asset: assetLabel(asset),
     invoiceId: invoice && memo === invoice.memo ? invoice.id : null,
     explorerUrl: explorerTxUrl(hash),
   };
+}
+
+// Re-write proof rows from the current store, e.g. after the seller links an
+// unmatched payment to an invoice. Existing proofs are kept.
+export async function refreshProofs() {
+  const store = await loadStore();
+  return recordProofs({ payments: store.payments, invoices: store.invoices });
 }
 
 export async function resetLocalLedger(options: { policy?: Partial<AgentPolicy> } = {}): Promise<void> {
@@ -257,3 +311,8 @@ export async function resetLocalLedger(options: { policy?: Partial<AgentPolicy> 
   });
 }
 
+
+function resultCodes(error: unknown): string {
+  const extras = (error as { response?: { data?: { extras?: { result_codes?: unknown } } } })?.response?.data?.extras;
+  return extras?.result_codes ? JSON.stringify(extras.result_codes) : "";
+}

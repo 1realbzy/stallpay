@@ -39,6 +39,8 @@ export const PRODUCTS: Product[] = [
 ];
 
 export const DEFAULT_GHS_PER_XLM = 15;
+// Demo FX only: Ghana cedis per 1 testnet USDC. Not a live market rate.
+export const DEFAULT_GHS_PER_USDC = 12;
 
 export function findProduct(raw: string): Product | undefined {
   const needle = normalizeName(raw);

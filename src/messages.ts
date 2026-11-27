@@ -1,9 +1,11 @@
+import { assetLabel } from "./assets.ts";
 import type { Invoice, InvoiceItem } from "./types.ts";
 
 export function paymentRequestMessage(input: {
   items: Pick<InvoiceItem, "quantity" | "name">[];
   amountGhs: number;
   amountXlm: string;
+  asset?: string;
   memo: string;
   sep7: string;
   customerNote?: string;
@@ -13,7 +15,7 @@ export function paymentRequestMessage(input: {
     "",
     ...input.items.map((item) => `${item.quantity} × ${item.name}`),
     "",
-    `Total: GHS ${formatGhs(input.amountGhs)} (${input.amountXlm} XLM on Stellar Testnet).`,
+    `Total: GHS ${formatGhs(input.amountGhs)} (${input.amountXlm} ${unit(input.asset)} on Stellar Testnet).`,
     `Memo: ${input.memo} (please include this exact memo when you pay).`,
     "",
     "Pay with this link:",
@@ -32,16 +34,17 @@ export function stillOwedMessage(input: {
   memo: string;
   amountGhs: number;
   amountXlm: string;
+  asset?: string;
   paidXlm: string;
   owedGhs: number;
   owedXlm: string;
   sep7: string;
 }): string {
   return [
-    `Hi, I received ${input.paidXlm} XLM for memo ${input.memo}.`,
-    `The order is ${input.amountXlm} XLM (GHS ${formatGhs(input.amountGhs)}).`,
+    `Hi, I received ${input.paidXlm} ${unit(input.asset)} for memo ${input.memo}.`,
+    `The order is ${input.amountXlm} ${unit(input.asset)} (GHS ${formatGhs(input.amountGhs)}).`,
     "",
-    `You still owe GHS ${formatGhs(input.owedGhs)} (${input.owedXlm} XLM). Please send the balance with the same memo ${input.memo}.`,
+    `You still owe GHS ${formatGhs(input.owedGhs)} (${input.owedXlm} ${unit(input.asset)}). Please send the balance with the same memo ${input.memo}.`,
     "",
     "Pay with this link:",
     input.sep7,
@@ -60,6 +63,7 @@ export function messagesForInvoice(
     items: invoice.items,
     amountGhs: invoice.amountGhs,
     amountXlm: invoice.amountXlm,
+    asset: assetLabel(invoice.asset),
     memo: invoice.memo,
     sep7: invoice.sep7,
     customerNote: invoice.customerNote,
@@ -70,6 +74,7 @@ export function messagesForInvoice(
           memo: invoice.memo,
           amountGhs: invoice.amountGhs,
           amountXlm: invoice.amountXlm,
+          asset: assetLabel(invoice.asset),
           paidXlm: invoice.paidXlm,
           owedGhs: balances.owedGhs,
           owedXlm: balances.owedXlm,
@@ -83,12 +88,13 @@ export function thankYouReceiptMessage(input: {
   items: Pick<InvoiceItem, "quantity" | "name">[];
   amountGhs: number;
   amountXlm: string;
+  asset?: string;
   paidXlm: string;
   memo: string;
 }): string {
   return [
-    `Hi, I have received your payment of ${input.paidXlm} XLM for memo ${input.memo}.`,
-    `That settles the Tropi Twist order of GHS ${formatGhs(input.amountGhs)} (${input.amountXlm} XLM).`,
+    `Hi, I have received your payment of ${input.paidXlm} ${unit(input.asset)} for memo ${input.memo}.`,
+    `That settles the Tropi Twist order of GHS ${formatGhs(input.amountGhs)} (${input.amountXlm} ${unit(input.asset)}).`,
     "",
     ...input.items.map((item) => `${item.quantity} × ${item.name}`),
     "",
@@ -100,6 +106,7 @@ export function reminderMessage(input: {
   memo: string;
   amountGhs: number;
   amountXlm: string;
+  asset?: string;
   paidXlm: string;
   owedGhs: number;
   owedXlm: string;
@@ -109,12 +116,12 @@ export function reminderMessage(input: {
   const greeting =
     input.chaseCount > 1
       ? `Hi, a quick reminder about memo ${input.memo}.`
-      : `Hi, I received ${input.paidXlm} XLM for memo ${input.memo}.`;
+      : `Hi, I received ${input.paidXlm} ${unit(input.asset)} for memo ${input.memo}.`;
   return [
     greeting,
-    `The order is ${input.amountXlm} XLM (GHS ${formatGhs(input.amountGhs)}).`,
+    `The order is ${input.amountXlm} ${unit(input.asset)} (GHS ${formatGhs(input.amountGhs)}).`,
     "",
-    `You still owe GHS ${formatGhs(input.owedGhs)} (${input.owedXlm} XLM). Please send the balance with the same memo ${input.memo}.`,
+    `You still owe GHS ${formatGhs(input.owedGhs)} (${input.owedXlm} ${unit(input.asset)}). Please send the balance with the same memo ${input.memo}.`,
     "",
     "Pay with this link:",
     input.sep7,
@@ -127,4 +134,8 @@ export function reminderMessage(input: {
 
 function formatGhs(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(2);
+}
+
+function unit(asset: string | undefined): string {
+  return asset || "XLM";
 }

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { assetLabel } from "./assets.ts";
 import { config } from "./config.ts";
 import {
   collectObservations,
@@ -163,6 +164,7 @@ async function buildProposal(
       destination: decision.refundDestination!,
       amount: decision.refundAmountXlm!,
       memo: decision.refundMemo!,
+      asset: decision.refundAsset,
     });
   }
 
@@ -352,20 +354,20 @@ function summariseObservation(observation: AgentObservation): string {
   const payment = observation.payment;
   if (observation.kind === "underpaid" && invoice) {
     const balances = invoiceBalances(invoice, observation.ghsPerXlm);
-    return `Underpaid invoice ${invoice.memo}: received ${invoice.paidXlm} of ${invoice.amountXlm} XLM, still owed ${balances.owedXlm} XLM / GHS ${balances.owedGhs}.`;
+    return `Underpaid invoice ${invoice.memo}: received ${invoice.paidXlm} of ${invoice.amountXlm} ${assetLabel(invoice.asset)}, still owed ${balances.owedXlm} ${assetLabel(invoice.asset)} / GHS ${balances.owedGhs}.`;
   }
   if (observation.kind === "scheduled_chase" && invoice) {
     return `Scheduled re-chase is due for underpaid invoice ${invoice.memo}.`;
   }
   if (observation.kind === "overpaid" && invoice) {
     const balances = invoiceBalances(invoice, observation.ghsPerXlm);
-    return `Overpaid invoice ${invoice.memo}: received ${invoice.paidXlm} of ${invoice.amountXlm} XLM, excess ${balances.excessXlm} XLM / GHS ${balances.excessGhs}.`;
+    return `Overpaid invoice ${invoice.memo}: received ${invoice.paidXlm} of ${invoice.amountXlm} ${assetLabel(invoice.asset)}, excess ${balances.excessXlm} ${assetLabel(invoice.asset)} / GHS ${balances.excessGhs}.`;
   }
   if (observation.kind === "unmatched" && payment) {
-    return `Unmatched payment ${payment.amount} XLM, memo ${payment.memo || "none"}, from ${payment.from}.`;
+    return `Unmatched payment ${payment.amount} ${assetLabel(payment.asset)}, memo ${payment.memo || "none"}, from ${payment.from}.`;
   }
   if (observation.kind === "paid" && invoice) {
-    return `Invoice ${invoice.memo} is paid in full (${invoice.paidXlm} XLM).`;
+    return `Invoice ${invoice.memo} is paid in full (${invoice.paidXlm} ${assetLabel(invoice.asset)}).`;
   }
   return "Payment ledger observation.";
 }
