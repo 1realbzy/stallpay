@@ -174,7 +174,9 @@ function decideUnderpaid(observation: AgentObservation): AgentDecision {
 function decideOverpaid(observation: AgentObservation): AgentDecision {
   const invoice = observation.invoice;
   if (!invoice) return noop(observation, "No invoice on this overpayment observation.", "missing-invoice");
-  const fingerprint = `propose_refund:${invoice.id}:${invoice.paidXlm}`;
+  // After a partial refund the remaining excess gets a fresh proposal.
+  const refundedPart = invoice.refundedXlm && invoice.refundedXlm !== "0" ? `:${invoice.refundedXlm}` : "";
+  const fingerprint = `propose_refund:${invoice.id}:${invoice.paidXlm}${refundedPart}`;
   if (hasOpenProposal(observation.proposals, fingerprint)) {
     return noop(observation, "A refund proposal for this overpayment is already waiting for the seller.", fingerprint);
   }
@@ -326,7 +328,9 @@ export function rankInvoiceMatches(
 
 export function hasOpenProposal(proposals: AgentProposal[], fingerprint: string): boolean {
   return proposals.some(
-    (proposal) => proposal.fingerprint === fingerprint && (proposal.status === "pending" || proposal.status === "approved"),
+    (proposal) =>
+      proposal.fingerprint === fingerprint &&
+      (proposal.status === "pending" || proposal.status === "approved" || proposal.status === "completed"),
   );
 }
 

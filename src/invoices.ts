@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { assetLabel, parseInvoiceAsset, sep7AssetParams, type InvoiceAsset } from "./assets.ts";
 import { fillMissingLedgers, loadProofs, recordProofs } from "./proofs.ts";
+import { applyPayout } from "./refunds.ts";
+import { muxedAddress, newMuxedId } from "./muxed.ts";
 import { ghsToXlm, publicCatalogue, roundCedis } from "./catalogue.ts";
 import { config } from "./config.ts";
 import { parseWithLlm } from "./llm.ts";
@@ -94,6 +96,10 @@ export async function confirmInvoice(input: ConfirmInvoiceInput): Promise<Invoic
   let created: Invoice | undefined;
   await updateStore((store) => {
     const memo = makeMemo(store.invoices.map((item) => item.memo));
+    const muxedId = newMuxedId(store.invoices.map((item) => item.muxedId ?? ""));
+    const muxed = muxedAddress(merchant, muxedId);
+    const sep7G = buildSep7PayUri({ destination: merchant, amount: amountXlm, memo, ...sep7AssetParams(asset) });
+    const sep7M = buildSep7PayUri({ destination: muxed, amount: amountXlm, memo, ...sep7AssetParams(asset) });
     created = {
       id: randomUUID(),
       memo,
@@ -108,12 +114,10 @@ export async function confirmInvoice(input: ConfirmInvoiceInput): Promise<Invoic
       status: "unpaid",
       paidXlm: "0",
       paymentIds: [],
-      sep7: buildSep7PayUri({
-        destination: merchant,
-        amount: amountXlm,
-        memo,
-        ...sep7AssetParams(asset),
-      }),
+      muxedId,
+      muxedAddress: muxed,
+      sep7Muxed: sep7M,
+      sep7: config.sep7UseMuxed ? sep7M : sep7G,
       parseMethod: input.parseMethod === "llm" ? "llm" : "regex",
     };
     store.invoices.push(created);
@@ -165,6 +169,23 @@ function toInvoiceItems(items: ParsedItem[]): InvoiceItem[] {
 export async function syncPayments() {
   const merchant = merchantKeypair().publicKey();
   let payouts: Awaited<ReturnType<typeof fetchNewPayments>>["outgoing"] = [];
+  // Payouts already in the proof log (e.g. synced before refund tracking existed)
+  // are replayed too; applyPayout is idempotent per payout id.
+  const loggedPayouts = (await loadProofs())
+    .filter((proof) => proof.kind === "payout")
+    .map((proof) => ({
+      id: proof.operationId,
+      pagingToken: "",
+      transactionHash: proof.txHash,
+      from: proof.from,
+      to: proof.to,
+      amount: proof.amount,
+      asset: proof.asset,
+      memo: proof.memo,
+      createdAt: proof.ledgerClosedAt,
+      ledger: proof.ledger,
+      feeAccount: proof.feeAccount ?? null,
+    }));
   const applied = await updateStore(async (store) => {
     const { payments, outgoing, cursor } = await fetchNewPayments(merchant, store.cursor);
     payouts = outgoing;
@@ -174,9 +195,17 @@ export async function syncPayments() {
       store.invoices = result.invoices;
       store.payments.push(result.payment);
     }
+    for (const payout of [...loggedPayouts, ...outgoing]) {
+      applyPayout(store.invoices, store.proposals, payout, merchant);
+    }
     if (cursor) store.cursor = cursor;
   });
-  const proofs = await recordProofs({ payments: applied.payments, payouts, invoices: applied.invoices });
+  const proofs = await recordProofs({
+    payments: applied.payments,
+    payouts: [...loggedPayouts, ...payouts],
+    invoices: applied.invoices,
+    proposals: applied.proposals,
+  });
   await fillMissingLedgers(transactionLedger);
   return {
     proofs,
@@ -244,6 +273,8 @@ export async function simulateBuyerPayment(options: {
   amount?: string;
   omitMemo?: boolean;
   asset?: InvoiceAsset | string;
+  // Pay the invoice's muxed M address instead of the plain G address.
+  toMuxed?: boolean;
 }) {
   const store = await loadStore();
   const invoice = options.memo ? getInvoice(store, options.memo) : latestInvoice(store);
@@ -265,7 +296,7 @@ export async function simulateBuyerPayment(options: {
   try {
     ({ hash } = await sendPayment({
       sourceSecret: config.buyerSecret,
-      destination: merchantKeypair().publicKey(),
+      destination: options.toMuxed && invoice?.muxedAddress ? invoice.muxedAddress : merchantKeypair().publicKey(),
       amount,
       memo,
       asset,

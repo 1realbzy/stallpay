@@ -404,4 +404,4 @@ export function pendingProposals(store: StoreData): AgentProposal[] {
   return store.proposals.filter((proposal) => proposal.status === "pending");
 }
 
-export const PROPOSAL_STATUSES: AgentProposalStatus[] = ["pending", "approved", "rejected", "cancelled"];
+export const PROPOSAL_STATUSES: AgentProposalStatus[] = ["pending", "approved", "rejected", "cancelled", "completed"];

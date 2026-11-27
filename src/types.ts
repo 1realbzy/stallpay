@@ -28,6 +28,14 @@ export type Invoice = {
   status: InvoiceStatus;
   paidXlm: string;
   paymentIds: string[];
+  // Refunds the seller actually sent back (RF- memo payouts seen on chain), in the invoice asset.
+  refundedXlm?: string;
+  refundPaymentIds?: string[];
+  // Muxed (M...) address for this invoice under the merchant G account (SEP-23 / CAP-27).
+  muxedId?: string;
+  muxedAddress?: string;
+  // Same request as sep7, but paying the invoice's muxed address. Not every wallet supports M addresses.
+  sep7Muxed?: string;
   sep7: string;
   parseMethod: "regex" | "llm";
   settledAt?: string | null;
@@ -44,13 +52,17 @@ export type IncomingPayment = {
   memo: string | null;
   createdAt: string;
   ledger?: number | null;
+  toMuxed?: string | null;
+  toMuxedId?: string | null;
+  feeAccount?: string | null;
+  matchedBy?: "memo" | "muxed" | "manual" | null;
   match: PaymentMatch;
   invoiceId: string | null;
   // Why a payment stayed unmatched (no memo, unknown memo, wrong asset, ...).
   unmatchedReason?: string | null;
 };
 
-export type ProofKind = "payment" | "payout";
+export type ProofKind = "payment" | "payout" | "sponsorship";
 
 // One proof row per Stellar payment operation StallPay has seen.
 // Kept in data/proofs.json so it outlives Horizon/RPC retention and ledger resets.
@@ -71,6 +83,10 @@ export type ProofRecord = {
   detail: string | null;
   invoiceId: string | null;
   invoiceMemo: string | null;
+  proposalId?: string | null;
+  muxedId?: string | null;
+  // Account that paid the network fee. Differs from the sender when the tx was fee-bumped.
+  feeAccount?: string | null;
   ledgerClosedAt: string;
   firstRecordedAt: string;
   updatedAt: string;
@@ -101,7 +117,7 @@ export type AgentActionType =
   | "draft_receipt"
   | "noop";
 
-export type AgentProposalStatus = "pending" | "approved" | "rejected" | "cancelled";
+export type AgentProposalStatus = "pending" | "approved" | "rejected" | "cancelled" | "completed";
 
 export type AgentProposalKind = "message" | "money" | "record";
 
@@ -144,6 +160,10 @@ export type AgentProposal = {
   matches?: RankedMatch[];
   chosenInvoiceId?: string | null;
   approvedAt?: string;
+  // Set when sync sees the refund on chain (an RF- memo payout from the merchant).
+  completedAt?: string;
+  refundTxHash?: string;
+  refundProofId?: string;
   rejectedAt?: string;
   rejectionReason?: string;
 };

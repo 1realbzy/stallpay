@@ -5,11 +5,13 @@ import {
   Memo,
   Networks,
   Operation,
+  Transaction,
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
 import { assetKey, sep7AssetParams, stellarAsset, type InvoiceAsset } from "./assets.ts";
 import { config, requireSecrets } from "./config.ts";
 import { buildSep7PayUri, buildSep7TxUri } from "./sep7.ts";
+import { buildFeeBump, buildSponsoredSellerTx, checkFeeBumpPolicy } from "./sponsorship.ts";
 import type { MatchInput } from "./matcher.ts";
 import type { RefundPlan } from "./types.ts";
 
@@ -143,6 +145,63 @@ export async function transactionLedger(txHash: string): Promise<number | null> 
   return typeof ledgerAttr === "number" ? ledgerAttr : null;
 }
 
+// Submits a signed inner payment wrapped in a fee-bump paid by the merchant.
+// The merchant key signs only the fee-bump envelope (it pays the fee); it never
+// signs the inner payment, and this is never used for refunds.
+export async function submitFeeBumpedPayment(innerXdr: string): Promise<{ hash: string; innerHash: string; feeCharged: string | null }> {
+  const passphrase = config.networkPassphrase || Networks.TESTNET;
+  const parsed = TransactionBuilder.fromXDR(innerXdr, passphrase);
+  if (!(parsed instanceof Transaction)) throw new Error("Send a normal signed transaction, not a fee-bump.");
+  const merchant = merchantKeypair();
+  const check = checkFeeBumpPolicy(parsed, merchant.publicKey(), config.feeBumpMaxBaseFee);
+  if (!check.ok) throw new Error(check.reason);
+  const bump = buildFeeBump({ inner: parsed, feeSource: merchant, networkPassphrase: passphrase });
+  const result = await horizon().submitTransaction(bump);
+  const feeCharged = (result as { fee_charged?: string | number }).fee_charged;
+  return { hash: result.hash, innerHash: parsed.hash().toString("hex"), feeCharged: feeCharged != null ? String(feeCharged) : null };
+}
+
+// Builds (but does not submit) a signed payment from `secret`, for fee-bumping.
+export async function buildSignedPayment(options: {
+  sourceSecret: string;
+  destination: string;
+  amount: string;
+  memo: string | null;
+  asset?: InvoiceAsset;
+  fee?: string;
+}): Promise<Transaction> {
+  const source = Keypair.fromSecret(options.sourceSecret);
+  const account = await horizon().loadAccount(source.publicKey());
+  const builder = new TransactionBuilder(account, {
+    fee: options.fee ?? "100",
+    networkPassphrase: config.networkPassphrase || Networks.TESTNET,
+  }).addOperation(
+    Operation.payment({ destination: options.destination, asset: stellarAsset(options.asset ?? "XLM"), amount: options.amount }),
+  );
+  if (options.memo) builder.addMemo(Memo.text(options.memo));
+  const tx = builder.setTimeout(120).build();
+  tx.sign(source);
+  return tx;
+}
+
+// Creates a seller account with 0 XLM plus a USDC trustline; the merchant
+// sponsors the reserves and pays the fee. Both keys sign (seller ops are
+// sourced from the seller, so the seller must agree).
+export async function createSponsoredSeller(sponsorSecret: string, seller: Keypair): Promise<{ hash: string; ledger: number | null }> {
+  const sponsor = Keypair.fromSecret(sponsorSecret);
+  const server = horizon();
+  const account = await server.loadAccount(sponsor.publicKey());
+  const tx = buildSponsoredSellerTx({
+    sponsor: account,
+    sellerPublicKey: seller.publicKey(),
+    networkPassphrase: config.networkPassphrase || Networks.TESTNET,
+  });
+  tx.sign(sponsor, seller);
+  const result = await server.submitTransaction(tx);
+  const ledger = (result as { ledger?: number }).ledger;
+  return { hash: result.hash, ledger: typeof ledger === "number" ? ledger : null };
+}
+
 export async function latestPaymentCursor(merchantPublicKey: string): Promise<string> {
   const page = await horizon()
     .payments()
@@ -198,6 +257,7 @@ async function mapPayment(
 
   let memo: string | null = null;
   let ledger: number | null = null;
+  let feeAccount: string | null = null;
   try {
     const transaction = (payment as Horizon.ServerApi.PaymentOperationRecord).transaction
       ? await payment.transaction()
@@ -207,6 +267,7 @@ async function mapPayment(
     }
     const ledgerAttr = (transaction as { ledger_attr?: unknown }).ledger_attr;
     ledger = typeof ledgerAttr === "number" ? ledgerAttr : null;
+    feeAccount = typeof transaction.fee_account === "string" ? transaction.fee_account : null;
   } catch {
     memo = null;
   }
@@ -222,6 +283,9 @@ async function mapPayment(
     memo,
     createdAt: payment.created_at,
     ledger,
+    toMuxed: (payment as { to_muxed?: string }).to_muxed ?? null,
+    toMuxedId: (payment as { to_muxed_id?: string }).to_muxed_id ?? null,
+    feeAccount,
   };
 }
 

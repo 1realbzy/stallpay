@@ -31,6 +31,11 @@ export type MatchInput = {
   memo: string | null;
   createdAt: string;
   ledger?: number | null;
+  // Set by Horizon when the payment went to a muxed (M...) address.
+  toMuxed?: string | null;
+  toMuxedId?: string | null;
+  // Account that paid the fee (differs from `from` for fee-bumped txs).
+  feeAccount?: string | null;
 };
 
 export type MatchResult = {
@@ -59,6 +64,7 @@ export function applyPayment(
     match: "unmatched",
     invoiceId: null,
     unmatchedReason: null,
+    matchedBy: null,
   };
   const unmatched = (reason: string): MatchResult => ({
     payment: { ...base, unmatchedReason: reason },
@@ -69,16 +75,35 @@ export function applyPayment(
   if (incoming.to !== merchantPublicKey) {
     return unmatched("Not paid to the merchant account.");
   }
-  if (!incoming.memo) {
-    return unmatched("No memo on the payment.");
-  }
-  if (!incoming.memo.startsWith(MEMO_PREFIX)) {
-    return unmatched(`Memo ${incoming.memo} is not a StallPay ${MEMO_PREFIX} memo.`);
-  }
 
-  const invoice = nextInvoices.find((item) => item.memo === incoming.memo) ?? null;
-  if (!invoice) {
-    return unmatched(`No invoice has memo ${incoming.memo}.`);
+  // 1. Muxed id: a payment to an invoice's own M address identifies the invoice
+  //    even without a memo. If it also carries an SP- memo for a different
+  //    invoice, StallPay refuses to guess.
+  // 2. Otherwise the SP- memo is the match key, as before.
+  let invoice: Invoice | null = null;
+  let matchedBy: "memo" | "muxed" = "memo";
+  const byMuxed = incoming.toMuxedId
+    ? nextInvoices.find((item) => item.muxedId && item.muxedId === incoming.toMuxedId) ?? null
+    : null;
+  if (byMuxed) {
+    if (incoming.memo && incoming.memo.startsWith(MEMO_PREFIX) && incoming.memo !== byMuxed.memo) {
+      return unmatched(
+        `Muxed id ${incoming.toMuxedId} belongs to ${byMuxed.memo}, but the memo says ${incoming.memo}.`,
+      );
+    }
+    invoice = byMuxed;
+    matchedBy = "muxed";
+  } else if (!incoming.memo) {
+    return unmatched(
+      incoming.toMuxedId ? `No memo, and muxed id ${incoming.toMuxedId} is not an invoice.` : "No memo on the payment.",
+    );
+  } else if (!incoming.memo.startsWith(MEMO_PREFIX)) {
+    return unmatched(`Memo ${incoming.memo} is not a StallPay ${MEMO_PREFIX} memo.`);
+  } else {
+    invoice = nextInvoices.find((item) => item.memo === incoming.memo) ?? null;
+    if (!invoice) {
+      return unmatched(`No invoice has memo ${incoming.memo}.`);
+    }
   }
 
   // Memo finds the invoice, but the asset must match too. A USDC payment never
@@ -93,15 +118,23 @@ export function applyPayment(
 
   invoice.paymentIds.push(incoming.id);
   invoice.paidXlm = addXlm(invoice.paidXlm, incoming.amount);
-  invoice.status = statusFromTotals(invoice.amountXlm, invoice.paidXlm);
+  invoice.status = statusFromTotals(invoice.amountXlm, netPaid(invoice));
 
   const payment: IncomingPayment = {
     ...base,
     match: invoice.status === "unpaid" ? "unmatched" : invoice.status,
     invoiceId: invoice.id,
+    matchedBy,
   };
 
   return { payment, invoice, invoices: nextInvoices };
+}
+
+// What the customer has paid, minus refunds the seller already sent back.
+export function netPaid(invoice: Pick<Invoice, "paidXlm" | "refundedXlm">): string {
+  if (!invoice.refundedXlm || compareXlm(invoice.refundedXlm, "0") === 0) return invoice.paidXlm;
+  if (compareXlm(invoice.refundedXlm, invoice.paidXlm) >= 0) return "0";
+  return subtractXlm(invoice.paidXlm, invoice.refundedXlm);
 }
 
 export function statusFromTotals(expectedXlm: string, paidXlm: string): InvoiceStatus {
@@ -136,7 +169,7 @@ export function summarise(invoices: Invoice[], payments: IncomingPayment[]) {
 export function invoiceBalances(invoice: Invoice, ghsPerXlm: number): InvoiceBalances {
   const rate = invoice.ghsPerUnit ?? ghsPerXlm;
   if (invoice.status === "underpaid") {
-    const owedXlm = subtractXlm(invoice.amountXlm, invoice.paidXlm);
+    const owedXlm = subtractXlm(invoice.amountXlm, netPaid(invoice));
     return {
       owedXlm,
       owedGhs: xlmToGhs(owedXlm, rate),
@@ -145,7 +178,7 @@ export function invoiceBalances(invoice: Invoice, ghsPerXlm: number): InvoiceBal
     };
   }
   if (invoice.status === "overpaid") {
-    const excessXlm = subtractXlm(invoice.paidXlm, invoice.amountXlm);
+    const excessXlm = subtractXlm(netPaid(invoice), invoice.amountXlm);
     return {
       owedXlm: "0",
       owedGhs: 0,
@@ -195,7 +228,7 @@ export function linkPaymentToInvoice(
 
   invoice.paymentIds.push(payment.id);
   invoice.paidXlm = addXlm(invoice.paidXlm, payment.amount);
-  invoice.status = statusFromTotals(invoice.amountXlm, invoice.paidXlm);
+  invoice.status = statusFromTotals(invoice.amountXlm, netPaid(invoice));
   invoice.settledAt = invoice.status === "paid" ? invoice.settledAt : null;
 
   const nextPayments = payments.map((item) =>
@@ -205,6 +238,7 @@ export function linkPaymentToInvoice(
           match: (invoice.status === "unpaid" ? "unmatched" : invoice.status) as IncomingPayment["match"],
           invoiceId: invoice.id,
           unmatchedReason: null,
+          matchedBy: "manual" as const,
         }
       : item,
   );

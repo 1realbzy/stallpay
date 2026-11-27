@@ -15,6 +15,11 @@ export const config = {
   merchantSecret: process.env.MERCHANT_SECRET || "",
   buyerSecret: process.env.BUYER_SECRET || "",
   ghsPerXlm: Number(process.env.GHS_PER_XLM || DEFAULT_GHS_PER_XLM),
+  // When true, the invoice QR / main SEP-7 link pays the invoice's muxed M address.
+  // Off by default because not every wallet can send to M addresses yet.
+  sep7UseMuxed: process.env.SEP7_USE_MUXED === "true",
+  // Highest per-operation fee (stroops) the merchant will pay when fee-bumping.
+  feeBumpMaxBaseFee: Number(process.env.FEE_BUMP_MAX_BASE_FEE || 1000),
   ghsPerUsdc: Number(process.env.GHS_PER_USDC || DEFAULT_GHS_PER_USDC),
   port: Number(process.env.PORT || 3000),
   pollMs: Number(process.env.POLL_MS || 4000),

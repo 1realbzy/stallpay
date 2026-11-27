@@ -14,6 +14,8 @@
     "agent": "tsx scripts/agent.ts",
     "demo": "tsx scripts/demo.ts",
     "demo:usdc": "tsx scripts/demo-usdc.ts",
+    "demo:step2": "tsx scripts/demo-step2.ts",
+    "sponsor-seller": "tsx scripts/sponsor-seller.ts",
     "trustline": "tsx scripts/trustline.ts",
     "proofs": "tsx scripts/proofs.ts",
     "test": "tsx --test tests/*.test.ts",

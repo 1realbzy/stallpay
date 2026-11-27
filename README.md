@@ -14,6 +14,9 @@ The shop in the demo is Tropi Twist: bottled juice at GHS 15, ordered over Whats
 - Converts cedis to XLM at a fixed demo rate: 15 GHS = 1 XLM, so one bottle is 1 XLM.
 - Can price an invoice in testnet USDC instead (Circle's testnet issuer), at a fixed demo rate of 12 GHS = 1 USDC. The SEP-7 link then carries `asset_code` and `asset_issuer`.
 - Matches a payment to an invoice by memo, asset and amount. A payment in the wrong asset, or a "USDC" from any other issuer, stays unmatched with a stated reason.
+- Gives every invoice its own muxed (M...) address under the merchant account. A payment to that address matches the invoice by muxed id even with no memo; the SP- memo still works as before.
+- Can pay the network fee for a customer's payment to the merchant (fee-bump), and can create a seller account with 0 XLM whose reserves and USDC trustline the merchant sponsors.
+- When the seller sends a refund from their own wallet (memo `RF-<invoice memo>`), sync marks the refund proposal completed, links the payout proof, and takes the refund off what the invoice counts as paid.
 - Keeps a payment proof log in `data/proofs.json`: hash, explorer link, ledger, memo, asset, amount, status and timestamps for every payment it syncs.
 - After confirm, generates a short WhatsApp reply to paste back into the existing chat (items, GHS total, XLM amount, memo, SEP-7 link, and a note about the QR), with a copy button.
 - Funds a merchant and a buyer account on Testnet with Friendbot.
@@ -86,6 +89,12 @@ npm run proofs
 # USDC walk-through (needs trustlines and faucet USDC on the buyer)
 npm run demo:usdc
 
+# Create a 0-XLM seller account; the merchant sponsors its reserves + USDC trustline
+npm run sponsor-seller
+
+# Step 2 walk-through: muxed payment with no memo, fee-bumped payment, refund closing its proposal
+npm run demo:step2
+
 # Type-check
 npm run typecheck
 ```
@@ -113,14 +122,45 @@ Without step 2, a USDC demo payment fails with `op_underfunded` and the dashboar
 
 Field names: invoices still use `amountXlm` and `paidXlm` from the XLM-only version. They hold the amount in the invoice's own asset (`asset` is `XLM` or `USDC`).
 
+## Muxed addresses
+
+Each new invoice gets a random 64-bit id and an M address built from the merchant's G address and that id ([Stellar docs: pooled accounts, muxed accounts and memos](https://developers.stellar.org/docs/build/guides/transactions/pooled-accounts-muxed-accounts-memos)). Funds still land in the one merchant account. Horizon reports the id as `to_muxed_id`, and StallPay matches on it:
+
+1. If the payment went to an invoice's M address, that invoice is the match, memo or not. If it also has an SP- memo for a *different* invoice, it stays unmatched rather than guessing.
+2. Otherwise, the SP- memo is the match key, as before.
+
+The asset check applies either way. The dashboard shows the M address and a second "SEP-7 link (muxed)". The main link and QR keep the plain G address plus memo by default, because Stellar's docs note that not every wallet and exchange supports M addresses yet. Set `SEP7_USE_MUXED=true` to switch the main link and QR to the M address. M-address SEP-7 links have not been tested in a real wallet app yet.
+
+## Fee sponsorship
+
+Two parts, following Stellar's [fee-bump](https://developers.stellar.org/docs/build/guides/transactions/fee-bump-transactions) and [sponsored reserves](https://developers.stellar.org/docs/build/guides/transactions/sponsored-reserves) guides:
+
+- **Fee-bump.** A customer signs a payment to the merchant (G or one of its M addresses) and posts the XDR to `POST /api/fee-bump`. StallPay wraps it in a fee-bump transaction that the merchant signs and pays for. The customer's signed payment is not changed. The merchant only does this for 1 to 3 payment operations to itself, in XLM or testnet USDC, signed by the sender, at up to `FEE_BUMP_MAX_BASE_FEE` stroops per op. Proof rows show the fee account, so a fee-bumped payment shows "fee paid by" the merchant.
+- **Sponsored reserves.** `npm run sponsor-seller` creates a seller account with a starting balance of 0 XLM and a USDC trustline in one transaction: `beginSponsoringFutureReserves`, `createAccount`, `changeTrust`, `endSponsoringFutureReserves`. The merchant sponsors all reserves and pays the fee; the seller signs too, because the trustline ops are its own. The seller key goes to `.env` as `SELLER_SECRET`. The transaction is logged as a `sponsorship` proof.
+
+`npm run demo:step2` shows both: the 0-XLM seller pays a USDC invoice, the merchant fee-bumps it, and the seller still has 0 XLM afterwards.
+
+Costs to keep in mind: each sponsored account locks 1 XLM (2 base reserves) and each sponsored trustline 0.5 XLM on the merchant account, and every fee-bump is paid by the merchant.
+
+## Refunds closing their proposal
+
+StallPay still never signs or submits a refund. When sync sees an outgoing payment from the merchant with memo `RF-<invoice memo>` in the invoice's asset, it:
+
+- marks the matching refund proposal `completed`, with the refund tx hash and a link to its payout proof;
+- adds the amount to the invoice's `refundedXlm`, so an overpaid invoice that was refunded in full counts as paid;
+- after a partial refund, lets the agent propose a refund for what is left.
+
+Payouts already in the proof log are replayed on sync, so refunds sent before this existed are picked up too. In `npm run demo:step2`, the script signs the agent's unsigned refund with the merchant key to stand in for the seller's wallet. That is test code only; the app never does it.
+
 ## Payment proof log
 
 Horizon and Stellar RPC do not keep history forever (RPC keeps events for about 7 days), so StallPay keeps its own record. Every sync writes one row per payment to `data/proofs.json`:
 
-- kind (`payment` in, or `payout` out of the merchant account, e.g. a refund the seller sent from their own wallet)
+- kind (`payment` in, `payout` out of the merchant account such as a refund the seller sent from their own wallet, or `sponsorship` for a sponsored seller account)
 - transaction hash and stellar.expert testnet link
 - ledger number and ledger close time
-- memo, asset, amount, sender and receiver
+- memo, asset, amount, sender and receiver, muxed id (if paid to an M address), and the account that paid the fee
+- for a refund payout, the refund proposal it closed
 - status (`paid`, `underpaid`, `overpaid`, `unmatched`, `sent`, `refund_sent`) and, for unmatched, the reason
 - when StallPay first recorded it and when it last changed
 

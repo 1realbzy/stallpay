@@ -18,6 +18,7 @@ import {
 } from "./invoices.ts";
 import { ROOT_DIR } from "./config.ts";
 import { loadProofs, proofsPath } from "./proofs.ts";
+import { explorerTxUrl, submitFeeBumpedPayment } from "./stellar.ts";
 
 requireSecrets();
 
@@ -34,6 +35,23 @@ app.get("/api/dashboard", async (_req, res) => {
     res.json(await dashboard());
   } catch (error) {
     res.status(500).json({ error: messageOf(error) });
+  }
+});
+
+// Fee sponsorship: a customer signs a payment to the merchant (G or one of its
+// M addresses) and posts the XDR; the merchant wraps it in a fee-bump and pays
+// the network fee. Only payments to the merchant in XLM/USDC are accepted.
+app.post("/api/fee-bump", async (req, res) => {
+  try {
+    const xdr = String(req.body?.xdr ?? "");
+    if (!xdr) {
+      res.status(400).json({ error: "Send { xdr } of a signed payment to the merchant." });
+      return;
+    }
+    const result = await submitFeeBumpedPayment(xdr);
+    res.json({ ...result, explorerUrl: explorerTxUrl(result.hash) });
+  } catch (error) {
+    res.status(400).json({ error: messageOf(error) });
   }
 });
 
@@ -165,6 +183,7 @@ app.post("/api/demo-pay", async (req, res) => {
       amount: req.body?.amount ? String(req.body.amount) : undefined,
       omitMemo: Boolean(req.body?.omitMemo),
       asset: req.body?.asset ? String(req.body.asset) : undefined,
+      toMuxed: Boolean(req.body?.toMuxed),
     });
     // Give Horizon a moment, then sync so the UI can refresh in one step.
     await wait(2000);

@@ -4,7 +4,7 @@ import { assetLabel } from "./assets.ts";
 import type { MatchInput } from "./matcher.ts";
 import { explorerTxUrl } from "./stellar.ts";
 import { dataDir } from "./store.ts";
-import type { IncomingPayment, Invoice, ProofRecord } from "./types.ts";
+import type { AgentProposal, IncomingPayment, Invoice, ProofRecord } from "./types.ts";
 
 // Payment proof log. Horizon and Stellar RPC only keep recent history
 // (RPC events are kept for about 7 days), so StallPay keeps its own copy of
@@ -39,6 +39,8 @@ export function proofFromPayment(
     detail: payment.match === "unmatched" ? payment.unmatchedReason ?? null : null,
     invoiceId: payment.invoiceId,
     invoiceMemo: invoice?.memo ?? existing?.invoiceMemo ?? null,
+    muxedId: payment.toMuxedId ?? null,
+    feeAccount: payment.feeAccount ?? existing?.feeAccount ?? null,
     ledgerClosedAt: payment.createdAt,
     firstRecordedAt: existing?.firstRecordedAt ?? now,
     updatedAt: now,
@@ -52,6 +54,7 @@ export function proofFromPayout(
   invoices: Invoice[],
   now: string,
   existing?: ProofRecord,
+  proposals: AgentProposal[] = [],
 ): ProofRecord {
   const refundOf = payout.memo?.startsWith(REFUND_PREFIX) ? payout.memo.slice(REFUND_PREFIX.length) : null;
   const invoice = refundOf ? invoices.find((item) => item.memo === refundOf) ?? null : null;
@@ -72,6 +75,9 @@ export function proofFromPayout(
     detail: invoice ? `Refund for invoice memo ${invoice.memo}.` : null,
     invoiceId: invoice?.id ?? existing?.invoiceId ?? null,
     invoiceMemo: invoice?.memo ?? existing?.invoiceMemo ?? null,
+    proposalId:
+      proposals.find((item) => item.refundProofId === `payout:${payout.id}`)?.id ?? existing?.proposalId ?? null,
+    feeAccount: payout.feeAccount ?? existing?.feeAccount ?? null,
     ledgerClosedAt: payout.createdAt,
     firstRecordedAt: existing?.firstRecordedAt ?? now,
     updatedAt: now,
@@ -82,7 +88,7 @@ export function proofFromPayout(
 // the seller later linked to an invoice). Never drops an existing proof.
 export function mergeProofs(
   existing: ProofRecord[],
-  input: { payments?: IncomingPayment[]; payouts?: MatchInput[]; invoices: Invoice[] },
+  input: { payments?: IncomingPayment[]; payouts?: MatchInput[]; invoices: Invoice[]; proposals?: AgentProposal[] },
   now = new Date().toISOString(),
 ): { proofs: ProofRecord[]; added: number; updated: number } {
   const byId = new Map(existing.map((proof) => [proof.id, proof]));
@@ -103,7 +109,7 @@ export function mergeProofs(
     upsert(proofFromPayment(payment, input.invoices, now, byId.get(`payment:${payment.id}`)));
   }
   for (const payout of input.payouts ?? []) {
-    upsert(proofFromPayout(payout, input.invoices, now, byId.get(`payout:${payout.id}`)));
+    upsert(proofFromPayout(payout, input.invoices, now, byId.get(`payout:${payout.id}`), input.proposals));
   }
   const proofs = [...byId.values()].sort(
     (a, b) => a.ledgerClosedAt.localeCompare(b.ledgerClosedAt) || a.operationId.localeCompare(b.operationId),
@@ -114,6 +120,55 @@ export function mergeProofs(
 function sameContent(a: ProofRecord, b: ProofRecord): boolean {
   const strip = (proof: ProofRecord) => ({ ...proof, updatedAt: "", firstRecordedAt: "" });
   return JSON.stringify(strip(a)) === JSON.stringify(strip(b));
+}
+
+// Proof row for a transaction that is not a payment, e.g. creating a
+// sponsored seller account. Uses the tx hash as its id.
+export function proofFromTransaction(input: {
+  kind: ProofRecord["kind"];
+  txHash: string;
+  ledger: number | null;
+  from: string;
+  to: string;
+  detail: string;
+  status: string;
+  asset?: string;
+  amount?: string;
+  memo?: string | null;
+  feeAccount?: string | null;
+  ledgerClosedAt?: string;
+  now?: string;
+}): ProofRecord {
+  const now = input.now ?? new Date().toISOString();
+  return {
+    id: `${input.kind}:${input.txHash}`,
+    kind: input.kind,
+    operationId: input.txHash,
+    txHash: input.txHash,
+    explorerUrl: explorerTxUrl(input.txHash),
+    ledger: input.ledger,
+    memo: input.memo ?? null,
+    asset: input.asset ?? "XLM",
+    assetLabel: assetLabel(input.asset ?? "XLM"),
+    amount: input.amount ?? "0",
+    from: input.from,
+    to: input.to,
+    status: input.status,
+    detail: input.detail,
+    invoiceId: null,
+    invoiceMemo: null,
+    feeAccount: input.feeAccount ?? null,
+    ledgerClosedAt: input.ledgerClosedAt ?? now,
+    firstRecordedAt: now,
+    updatedAt: now,
+  };
+}
+
+export async function recordTransactionProof(proof: ProofRecord, file = proofsPath): Promise<void> {
+  const proofs = await loadProofs(file);
+  if (proofs.some((item) => item.id === proof.id)) return;
+  proofs.push(proof);
+  await saveProofs(proofs, file);
 }
 
 export async function loadProofs(file = proofsPath): Promise<ProofRecord[]> {
@@ -134,7 +189,7 @@ export async function saveProofs(proofs: ProofRecord[], file = proofsPath): Prom
 }
 
 export async function recordProofs(
-  input: { payments?: IncomingPayment[]; payouts?: MatchInput[]; invoices: Invoice[] },
+  input: { payments?: IncomingPayment[]; payouts?: MatchInput[]; invoices: Invoice[]; proposals?: AgentProposal[] },
   file = proofsPath,
 ): Promise<{ added: number; updated: number; total: number }> {
   const existing = await loadProofs(file);

@@ -345,6 +345,7 @@ function renderInvoice(view) {
     ${owed}
     ${excess}
     <p>Memo: <span class="mono">${invoice.memo}</span></p>
+    ${invoice.muxedAddress ? `<p>Muxed address (id ${escapeHtml(invoice.muxedId)}): <span class="mono">${escapeHtml(invoice.muxedAddress)}</span><br><span class="muted">Pays the same merchant account. Some wallets cannot send to M addresses yet, so the memo stays in every link.</span></p>` : ""}
     ${invoice.customerNote ? `<p class="muted">Note: ${escapeHtml(invoice.customerNote)}</p>` : ""}
     <img class="qr" alt="Payment QR code" src="${view.qrDataUrl}" />
     <p class="sep7 mono">${escapeHtml(invoice.sep7)}</p>
@@ -368,6 +369,8 @@ function renderInvoice(view) {
     }
     <div class="row">
       <button type="button" class="secondary" id="copy-sep7">Copy SEP-7 link</button>
+      ${invoice.sep7Muxed ? `<button type="button" class="secondary" id="copy-sep7-muxed">Copy SEP-7 link (muxed)</button>` : ""}
+      ${invoice.muxedAddress ? `<button type="button" class="secondary" id="pay-muxed">Simulate payment to muxed address, no memo</button>` : ""}
       <button type="button" id="pay-exact">Simulate exact payment</button>
       <button type="button" class="secondary" id="pay-under">Simulate underpayment</button>
       <button type="button" class="secondary" id="pay-unmatched">Simulate unmatched payment</button>
@@ -382,6 +385,8 @@ function renderInvoice(view) {
     stillOwedBtn.addEventListener("click", () => copyText(invoice.stillOwedReply, "Still-owed message copied."));
   }
   document.getElementById("copy-sep7").addEventListener("click", () => copyText(invoice.sep7, "SEP-7 link copied."));
+  document.getElementById("copy-sep7-muxed")?.addEventListener("click", () => copyText(invoice.sep7Muxed, "Muxed SEP-7 link copied."));
+  document.getElementById("pay-muxed")?.addEventListener("click", () => demoPay({ memo: invoice.memo, omitMemo: true, toMuxed: true }));
   document.getElementById("pay-exact").addEventListener("click", () => demoPay({ memo: invoice.memo }));
   document.getElementById("pay-under").addEventListener("click", () => demoPay({ memo: invoice.memo, amount: underAmount(invoice.amountXlm) }));
   document.getElementById("pay-unmatched").addEventListener("click", () => demoPay({ amount: "0.1", omitMemo: true }));
@@ -464,7 +469,7 @@ function renderProofs(proofs) {
         <td>${escapeHtml(proof.kind)}</td>
         <td><span class="badge ${escapeHtml(proof.status)}">${escapeHtml(proof.status)}</span>${proof.detail ? `<br><span class="muted">${escapeHtml(proof.detail)}</span>` : ""}</td>
         <td>${escapeHtml(proof.amount)} ${escapeHtml(proof.assetLabel)}</td>
-        <td class="mono">${escapeHtml(proof.memo || "—")}</td>
+        <td class="mono">${escapeHtml(proof.memo || "—")}${proof.muxedId ? `<br><span class="muted">muxed id ${escapeHtml(proof.muxedId)}</span>` : ""}${proof.feeAccount && proof.feeAccount !== proof.from ? `<br><span class="muted">fee paid by ${shorten(proof.feeAccount)}</span>` : ""}</td>
         <td class="mono">${proof.ledger ?? "—"}</td>
         <td class="mono"><a href="${proof.explorerUrl}" target="_blank" rel="noreferrer">${shorten(proof.txHash)}</a></td>
         <td>${new Date(proof.firstRecordedAt).toLocaleString()}</td>
@@ -561,6 +566,7 @@ function proposalCard(proposal, actionable = false) {
     proposal.refund
       ? `<p>Refund ${escapeHtml(proposal.refund.amountXlm)} ${escapeHtml(proposal.refund.asset || "XLM")} to <span class="mono">${escapeHtml(proposal.refund.destination)}</span>. Memo ${escapeHtml(proposal.refund.memo)}.</p>
          <p class="muted">${escapeHtml(proposal.refund.note)}</p>
+         ${proposal.refundTxHash ? `<p>Refund seen on chain: <a href="https://stellar.expert/explorer/testnet/tx/${escapeHtml(proposal.refundTxHash)}" target="_blank" rel="noreferrer">${shorten(proposal.refundTxHash)}</a></p>` : ""}
          ${proposal.refund.sep7Tx ? `<p class="sep7 mono">${escapeHtml(proposal.refund.sep7Tx)}</p>` : ""}
          ${proposal.refund.xdr ? `<p class="label">Unsigned XDR</p><pre class="xdr">${escapeHtml(proposal.refund.xdr)}</pre>` : ""}`
       : "",
