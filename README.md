@@ -1,10 +1,16 @@
 # StallPay
 
-StallPay turns a WhatsApp-style juice order into a Stellar Testnet invoice, then matches the payment back to that order by memo and amount.
+StallPay turns a WhatsApp-style juice order into a Stellar Testnet invoice, then matches the payment back to that order by memo, muxed address, asset and amount. A human-approved agent loop handles the exceptions: short payments, overpayments and payments with no reference.
 
-It is a starter for the Stellar Buildathon 2026 (Ghana chapter), built by Herbert Bempong in Accra. It is a Testnet prototype. It is not a live shop integration and it has no users.
+Built by Herbert Bempong in Accra for the Stellar Buildathon 2026 (Ghana chapter).
 
-The shop in the demo is Tropi Twist: bottled juice at GHS 15, ordered over WhatsApp. The product is an exception ledger for informal Ghana chat orders: exact, underpaid (how much is still owed, in GHS and XLM), overpaid (the excess), or unmatched. A local agent loop watches that ledger, decides what to do next, and queues the work for the seller.
+> **Status, plainly:** this is a working **Stellar Testnet prototype**. It is not a live shop integration. It has **no users, no customers and no traction yet**. Testnet USDC has no value. The mobile money cash-out is a **MOCK**: the USDC leg is a real testnet transaction, the MoMo payout is simulated.
+
+## The problem
+
+Small sellers in Ghana take orders in WhatsApp chats. The demo shop is Tropi Twist, bottled juice at GHS 15. Taking the order is easy; the hard part is knowing who paid, for which order, and how much. Customers pay short, pay too much, or pay with no reference at all, and the seller sorts it out by hand by scrolling through chats and payment alerts.
+
+StallPay's answer is an exception ledger: every invoice has a unique reference on Stellar, every incoming payment is matched automatically, and only the payments that need a human (underpaid, overpaid, unmatched) are surfaced, with the next step already drafted.
 
 ## What it does
 
@@ -18,20 +24,71 @@ The shop in the demo is Tropi Twist: bottled juice at GHS 15, ordered over Whats
 - Can pay the network fee for a customer's payment to the merchant (fee-bump), and can create a seller account with 0 XLM whose reserves and USDC trustline the merchant sponsors.
 - When the seller sends a refund from their own wallet (memo `RF-<invoice memo>`), sync marks the refund proposal completed, links the payout proof, and takes the refund off what the invoice counts as paid.
 - Has a **MOCK** cash-out to mobile money: a SEP-24-style withdrawal where the seller sends real testnet USDC to a mock anchor, which then pretends to pay a MoMo number. No real mobile money moves. The same client also works against SDF's real test anchor (`testanchor.stellar.org`), which pays out to a fake bank account.
-- Keeps a payment proof log in `data/proofs.json`: hash, explorer link, ledger, memo, asset, amount, status and timestamps for every payment it syncs.
-- After confirm, generates a short WhatsApp reply to paste back into the existing chat (items, GHS total, XLM amount, memo, SEP-7 link, and a note about the QR), with a copy button.
-- Funds a merchant and a buyer account on Testnet with Friendbot.
-- Lets you simulate a buyer payment with `npm run pay` or a labelled button in the dashboard.
-- Watches Horizon and updates the exception ledger: exact, underpaid (with a still-owed follow-up message), overpaid, or unmatched.
-- Runs a background agent loop (and `npm run agent` for a one-shot). The decide step uses deterministic rules first, with optional LLM wording if a key is set.
-- For a short payment, drafts a reminder and schedules a re-chase after a seller-set delay (24 hours by default; the demo can use seconds).
-- For an overpayment, prepares an unsigned refund transaction (XDR and SEP-7). It never signs or submits it.
-- For an unmatched payment, ranks likely invoices by amount, time and sender history, with a stated reason.
-- For a payment in full, marks the invoice settled once approved and drafts a thank-you receipt.
-- Puts every agent action in a pending-approval queue. Approval is required for messages by default, and cannot be turned off for money. Nothing is sent or submitted automatically.
-- Records every observation, decision, reason and outcome in an activity feed.
+- Keeps a payment proof log in `data/proofs.json`: hash, explorer link, ledger, memo, asset, amount, status and timestamps for every payment it syncs, and every cash-out status.
+- After confirm, generates a short WhatsApp reply to paste back into the existing chat (items, GHS total, amount, memo, SEP-7 link, and a note about the QR), with a copy button. StallPay does not send WhatsApp messages itself.
+- Runs a background agent loop (and `npm run agent` for a one-shot) that proposes the next step for every exception and puts it in an approval queue. Details below.
 
-The full design, risks and Build Week plan are in [SPEC.md](./SPEC.md).
+The original design, risks and Build Week plan are in [SPEC.md](./SPEC.md).
+
+## How Stellar is used
+
+| Feature | Stellar building block | Where |
+|---|---|---|
+| Invoices and payment links | Payment memos (`SP-XXXXXXXX`), [SEP-7](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0007.md) `pay` / `tx` URIs, QR codes | `src/sep7.ts`, `src/memo.ts` |
+| Watching payments | Horizon payments endpoint, polled with a saved paging cursor; ledger lookups for the proof log | `src/stellar.ts`, `src/invoices.ts` |
+| Stablecoin invoices | Circle testnet USDC, trustlines, asset + issuer checks | `src/assets.ts`, `src/matcher.ts` |
+| One address per invoice | Muxed accounts (M addresses, `to_muxed_id`) | `src/muxed.ts`, `src/matcher.ts` |
+| Sellers with no XLM | Sponsored reserves (`beginSponsoringFutureReserves` / `endSponsoringFutureReserves`) and fee-bump transactions | `src/sponsorship.ts`, `src/stellar.ts` |
+| Refunds | Unsigned payment XDR + SEP-7 `tx` link for the seller to sign; `RF-` memo closes the refund | `src/refunds.ts`, `src/agent.ts` |
+| Cash-out | [SEP-10](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md) auth, [SEP-24](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0024.md) interactive withdraw, SEP-1 `stellar.toml` discovery; MOCK anchor plus SDF's test anchor | `src/sep24.ts`, `src/mockAnchor.ts`, `src/cashout.ts` |
+
+Everything runs on Stellar **Testnet** with `@stellar/stellar-sdk` v14. There are no Soroban contracts in this project.
+
+## Testnet evidence
+
+Merchant account: [`GDUZXDJ3…4DVB`](https://stellar.expert/explorer/testnet/account/GDUZXDJ3FYTXBHF4NKTTISKIDUO34XLA27DZV5OYPVFUB2H4UBVR4DVB). Some transactions from recorded runs (27 and 29 Nov 2026):
+
+- XLM invoice paid in full: [2444705…0179](https://stellar.expert/explorer/testnet/tx/244470563335b7daea512d573c8117c969c92177dc360ff11eef23d2805f0179)
+- USDC paid to an invoice's muxed address with no memo, matched by muxed id: [45d8372…f0c6](https://stellar.expert/explorer/testnet/tx/45d8372119cc33ed452a4105be60f68cad707e80a7b9514550c94413eeb8f0c6)
+- Fee-bump: a 0-XLM sponsored seller pays, the merchant pays the fee: [1eac903…0af0](https://stellar.expert/explorer/testnet/tx/1eac9039a00d8701281cfd5260d6cb9bc61340f2512a4ca7f9ed00e5471b0af0)
+- Refund of an overpayment, signed outside StallPay, closing its proposal: [a508478…f1b5](https://stellar.expert/explorer/testnet/tx/a508478463c758757e5acbd4a5182e7638ab0aab208b7785cb28c5f7c6d0f1b5)
+- MOCK cash-out: 2 USDC to the mock anchor with its memo: [0e5e4c0…ad05](https://stellar.expert/explorer/testnet/tx/0e5e4c0c9f6a59e3dc516efd8b879294faf37b721d937cc91ba56b022832ad05)
+- SDF test anchor (testanchor.stellar.org) SEP-24 withdrawal payment: [af11f96…6662](https://stellar.expert/explorer/testnet/tx/af11f96c78b69dcbd9dceef84e71d694a8afa9b4f6592d6d0fc19af0eb276662)
+
+## Architecture
+
+```
+WhatsApp chat (copy/paste)          Seller's own wallet (signs refunds and cash-out payments)
+        |                                         ^
+        v                                         | SEP-7 links / unsigned XDR
++--------------------------- StallPay (Node + Express, one process) ---------------------------+
+|  public/  dashboard (plain HTML + JS)                                                         |
+|  parser -> review -> invoice (memo, M address, SEP-7, QR) -> WhatsApp reply to paste back      |
+|  poll loop (every POLL_MS): Horizon sync -> matcher -> exception ledger -> agent -> proposals  |
+|  proof log (data/proofs.json)   store (data/store.json)   approval queue (human decides)      |
+|  /mock-anchor/*  MOCK SEP-10 + SEP-24 anchor (labelled MOCK)                                  |
++-----------------------------------------------------------------------------------------------+
+        |  Horizon (testnet)                      |  SEP-10 / SEP-24
+        v                                         v
+  Stellar Testnet ledger            MOCK anchor (in-process) or testanchor.stellar.org
+```
+
+- **Server:** `src/index.ts` (Express 5). REST API under `/api/*`, dashboard from `public/`.
+- **Matching:** `src/matcher.ts` is pure and unit-tested. Order: muxed id first, then SP- memo; then asset and amount decide paid / underpaid / overpaid; anything else is unmatched with a reason.
+- **Agent:** `src/agent.ts`, `src/agentDecide.ts` (deterministic rules), `src/agentPolicy.ts` (approval policy), optional `src/agentLlm.ts` for wording only.
+- **Storage:** JSON files in `data/` (gitignored). Store updates are serialised in-process. This is a single-user prototype, not a multi-tenant database.
+- **Keys:** the merchant and test buyer keys live only in `.env` (gitignored). The dashboard never receives secret keys.
+
+## The human-approved agent loop
+
+A background loop observes new Testnet payments, decides an action for each exception, and records every observation, decision, reason and outcome in an activity feed:
+
+- **Underpaid:** drafts a reminder with the amount still owed (GHS and the invoice asset) and schedules a re-chase after a seller-set delay (24 hours by default).
+- **Overpaid:** prepares an **unsigned** refund transaction (XDR and SEP-7). It never signs or submits it.
+- **Unmatched:** ranks likely invoices by amount, time and sender history, with a stated reason.
+- **Paid in full:** proposes marking the invoice settled and drafts a thank-you receipt.
+
+Every action waits in a pending-approval queue. Approval is required for messages by default and **cannot be turned off for anything that moves money**. The agent holds no key that can move funds; the seller signs refunds and cash-out payments in their own wallet. Nothing is sent or submitted automatically.
 
 ## Requirements
 
@@ -51,6 +108,18 @@ npm start
 ```
 
 Then open http://localhost:3000.
+
+### Testnet demo, step by step
+
+1. `npm install`, `cp .env.example .env`, `npm run setup` (creates and funds a merchant and a test buyer with Friendbot).
+2. `npm test` and `npm run typecheck` (no network needed).
+3. `npm run demo`: resets the local ledger, creates invoices and sends real testnet XLM payments (exact, short, over, no memo), then runs the agent. It prints stellar.expert links.
+4. USDC: `npm run trustline`, then fund the buyer with testnet USDC from the [Circle faucet](https://faucet.circle.com) (manual), then `npm run demo:usdc`.
+5. Muxed, sponsorship, fee-bump, refund: `npm run sponsor-seller`, then `npm run demo:step2` (needs about 7 testnet USDC on the buyer).
+6. MOCK cash-out: `npm run mock-anchor:setup`, then `npm run demo:cashout` (needs 2 testnet USDC on the merchant). Add `-- --testanchor` to try SDF's test anchor (you fill its web form in a browser).
+7. `npm start` and open http://localhost:3000 to do the same from the dashboard.
+
+The demo scripts sign refunds and anchor payments with test keys to stand in for the seller's wallet. That is test code only; the app itself never signs them. Testnet is reset every few months, so you may need to run `npm run setup` again.
 
 `npm run setup` creates a merchant keypair and a buyer keypair, funds both with Friendbot, and writes the secrets to `.env`. That file is gitignored. Do not commit it or paste the secrets into chat, the README, or a screenshot.
 
@@ -200,10 +269,6 @@ Rows are never deleted. A demo ledger reset (`npm run demo`) clears invoices but
 
 See it at `GET /api/proofs`, in the "Payment proofs" table on the dashboard, or with `npm run proofs`. `data/` is gitignored, so proofs stay on the machine running StallPay.
 
-## Why this is an agent
-
-The loop is not just a status badge. It observes new Testnet payments, decides an action for each exception, can plan a later re-chase, prepares an unsigned refund, and keeps a decision log. The seller stays in the loop: the agent never sends a WhatsApp message and never submits a refund by itself.
-
 ## Sample order
 
 ```
@@ -216,10 +281,24 @@ That should become 2 pineapple + 1 mango = GHS 45 = 3 XLM (or 3.75 USDC at the U
 
 The sample order does not need a language model. If a messy message does not match the catalogue, you can set `OPENAI_API_KEY` or `STALLPAY_LLM_KEY` in `.env`. The model may suggest items, but the price still comes from the catalogue. Leave the key unset if you do not want this.
 
+## Limits and honest status
+
+- Testnet only. Do not point this app at mainnet. Testnet USDC has no value, and the GHS rates are fixed demo numbers.
+- No users, no customers, no live shop, no revenue. Tropi Twist is the demo shop name.
+- The mobile money cash-out is a MOCK. No anchor for Ghana is connected yet, and no real MoMo payout happens. SDF's test anchor works end to end but pays out to a fake bank account.
+- StallPay does not send WhatsApp messages. The seller copies replies into the chat.
+- Single-merchant prototype with JSON-file storage, no login, and no rate limits on the API. It is meant to run on the seller's own machine, not on the public internet.
+- The cash-out runs from the merchant account, and SEP-10 signs in with the merchant key.
+- M-address SEP-7 links have not been tested in a real wallet app yet; the main QR keeps the G address plus memo.
+- A refund sent without the `RF-` memo does not close its proposal automatically.
+- Each sponsored seller account locks 1.5 XLM of the merchant's reserve.
+
 ## Safety
 
-- Testnet only. Do not point this app at mainnet.
-- Keep `.env` and `data/` off git.
-- The public dashboard never receives secret keys.
+- Keep `.env` and `data/` off git (both are in `.gitignore`).
+- The dashboard never receives secret keys.
+- The agent never signs or submits a transaction that moves money.
 
-This local git repository should stay on this machine unless you later choose, yourself, to publish it for the Buildathon submission.
+## License
+
+MIT, see [LICENSE](./LICENSE).
