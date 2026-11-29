@@ -223,7 +223,6 @@ If Horizon is slow, have a recording and a known transaction hash ready. Do not 
 - **Secret keys.** A leaked `.env` can empty a Testnet account (low risk) and is a bad habit before any mainnet work. Keep `.env` and `data/` out of git. Never paste secrets into the chat, the README, or screenshots.
 - **Deadline timezone.** Submissions close 1 December "at midnight". Treat 22:59 Accra (23:59 Lagos) as the safe cut-off until the WhatsApp group confirms.
 - **Scope creep.** Agents, ZK, Soroban and WhatsApp API are later. If the core path is not solid by 28 November, do not add them.
-- **MCW clash.** MCW is due 3 December (official close 4 December 04:59 Accra). Finish StallPay on 1 December and leave 2–3 December for MCW, especially if the Accra showcase is 4 December.
 
 ## Day-by-day plan (25 Nov – 1 Dec 2026)
 
@@ -237,13 +236,13 @@ Times are Accra (UTC+0). Workshops are 16:00–17:00, office hours 17:30–18:30
 
 **Fri 27 Nov — Demo feel.** Tighten the WhatsApp paste experience, empty states, and error copy. 16:00 Agents workshop: steal only what helps the parser or a later "you confirm the invoice" step. Do not rebuild around x402. Dry-run the 3-minute script against live Testnet.
 
-**Sat 28 Nov — Harden.** No official session. Optional: Open Build with Stellar, 14:00–18:00, One Corner Garden, Kokomlemle (separate from the 4 Dec showcase). Write the public README as you would show a judge. List the Testnet merchant address and one successful transaction hash. No secret keys in the repo or in screenshots. If energy is left, work on the MCW essay in the evening.
+**Sat 28 Nov — Harden.** No official session. Optional: Open Build with Stellar, 14:00–18:00, One Corner Garden, Kokomlemle (separate from the 4 Dec showcase). Write the public README as you would show a judge. List the Testnet merchant address and one successful transaction hash. No secret keys in the repo or in screenshots.
 
 **Sun 29 Nov — Video and pitch.** Record a 2–3 minute demo (paste → invoice → pay → Paid → explorer, then one mismatch). Draft the showcase pitch, including a 30-day Instaward sprint. No new features after 18:00.
 
 **Mon 30 Nov — Freeze.** Bug fixes and copy only. Skip the ZK workshop unless you are already using ZK (you should not be). Attend the 17:30 pitch office hour. Confirm the submission link, midnight timezone, and Accra venue in the group.
 
-**Tue 1 Dec — Submit in the afternoon.** Final pass, then submit well before 22:59 Accra. Stop coding. Spend the evening on MCW, not on StallPay features.
+**Tue 1 Dec — Submit in the afternoon.** Final pass, then submit well before 22:59 Accra.
 
 ## What this starter already does, and what Build Week should add
 
