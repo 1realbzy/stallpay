@@ -1,17 +1,14 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, chmodSync, openSync, closeSync } from "node:fs";
-import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { openDatabase, withImmediateTransaction, assertRecoveryCleared } from "./database.ts";
 import type { Request, Response, RequestHandler } from "express";
 import { Keypair } from "@stellar/stellar-sdk";
-import { ROOT_DIR } from "./config.ts";
 import { LEGACY_MERCHANT_ID, merchantContext, runWithMerchant, type MerchantContext } from "./merchantContext.ts";
 
 const derive = (password:string,salt:Buffer) => new Promise<Buffer>((resolve,reject)=>scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024},(error,result)=>error?reject(error):resolve(result)));
 const SESSION_IDLE = 30 * 60_000;
 const SESSION_MAX = 8 * 60 * 60_000;
 const COOKIE = "stallpay_session";
-const DB = path.join(process.env.STALLPAY_DATA_DIR ? path.resolve(process.env.STALLPAY_DATA_DIR) : path.join(ROOT_DIR,"data"), "stallpay.sqlite");
 type Merchant = { id:string; email:string; password_hash:string; salt:string; merchant_key:string; buyer_key:string; anchor_key:string; merchant_public:string; buyer_public:string; anchor_public:string; disabled:number };
 type Session = { id:string; token_hash:string; merchant_id:string; created_at:number; last_seen:number; revoked_at:number|null };
 export type AuthIdentity = { merchant: MerchantContext; email:string; tokenHash:string; csrf:string; expiresAt:number; publicKey:string };
@@ -25,20 +22,12 @@ function masterKey(): Buffer {
   return key;
 }
 function db(): DatabaseSync {
-  mkdirSync(path.dirname(DB),{recursive:true,mode:0o700});
-  try {closeSync(openSync(DB,"wx",0o600));}catch(error){if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;}
-  const conn = new DatabaseSync(DB);
-  try {
-    chmodSync(DB, 0o600);
-    conn.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;");
-    return conn;
-  } catch(error) { conn.close(); throw error; }
+  const conn=openDatabase();
+  try { assertRecoveryCleared(); return conn; }
+  catch (error) { conn.close(); throw error; }
 }
 function use<T>(callback:(conn:DatabaseSync)=>T):T { const conn=db(); try{return callback(conn)}finally{conn.close()} }
-function tx<T>(conn: DatabaseSync, callback:()=>T):T {
-  conn.exec("BEGIN IMMEDIATE");
-  try {const result=callback(); conn.exec("COMMIT"); return result;} catch(e){conn.exec("ROLLBACK"); throw e;}
-}
+function tx<T>(conn:DatabaseSync,callback:()=>T):T {return withImmediateTransaction(conn,callback);}
 export function initializeMerchantAuth():void {
   masterKey();
   use(conn=>conn.exec(`
@@ -211,12 +200,14 @@ export const requireMerchant:RequestHandler=(req,res,next)=>{
   res.setHeader("X-StallPay-Merchant",merchantId);
   // Record attempt before handlers run, and completion with only route template/status; no request bodies, cookies or secrets.
   const route=(
-    ["/api/auth/logout","/api/parse","/api/invoices","/api/cashouts","/api/sync","/api/agent/run","/api/agent/policy","/api/demo-pay","/api/fee-bump","/mock-anchor/auth","/mock-anchor/sep24/webapp/submit","/mock-anchor/sep24/transactions/withdraw/interactive"].find(x=>req.path===x)
-    ?? (/^\/api\/cashouts\/[^/]+\/(?:approve|refresh)$/.test(req.path)?"/api/cashouts/:id/"+req.path.split("/").at(-1):
+    ["/api/auth/logout","/api/parse","/api/invoices","/api/cashouts","/api/proofs","/mock-anchor/sep24/webapp","/api/sync","/api/agent/run","/api/agent/policy","/api/demo-pay","/api/fee-bump","/mock-anchor/auth","/mock-anchor/sep24/webapp/submit","/mock-anchor/sep24/transactions/withdraw/interactive"].find(x=>req.path===x)
+    ?? (/^\/api\/invoices\/[^/]+$/.test(req.path)?"/api/invoices/:id":
+      /^\/api\/cashouts\/[^/]+\/(?:approve|refresh)$/.test(req.path)?"/api/cashouts/:id/"+req.path.split("/").at(-1):
       /^\/api\/agent\/proposals\/[^/]+\/(?:approve|reject)$/.test(req.path)?"/api/agent/proposals/:id/"+req.path.split("/").at(-1):"unmatched")
   );
   if(mutation)audit(req.method+" "+route,"attempt",merchantId,identity.merchant.sessionId,requestId);
-  res.on("finish",()=>{try { if(mutation)audit(req.method+" "+route,String(res.statusCode),merchantId,identity.merchant.sessionId,requestId); }catch{console.error("Audit completion write failed");}});
+  const protectedRead=!mutation && ["/api/invoices/:id","/api/proofs","/api/cashouts","/mock-anchor/sep24/webapp"].includes(route);
+  res.on("finish",()=>{try { if(mutation || protectedRead)audit(req.method+" "+route,String(res.statusCode),merchantId,identity.merchant.sessionId,requestId); }catch{console.error("Audit completion write failed");}});
   return runWithMerchant(identity.merchant,()=>next());
 };
 export function sessionInfo(res:Response):void {

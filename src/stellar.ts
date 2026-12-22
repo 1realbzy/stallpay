@@ -8,6 +8,8 @@ import {
   Transaction,
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
+import { assertRecoveryCleared } from "./database.ts";
+import { merchantContext } from "./merchantContext.ts";
 import { assetKey, sep7AssetParams, stellarAsset, type InvoiceAsset } from "./assets.ts";
 import { config, requireSecrets } from "./config.ts";
 import { buildSep7PayUri, buildSep7TxUri } from "./sep7.ts";
@@ -38,6 +40,7 @@ export function explorerAccountUrl(address: string): string {
 }
 
 export async function fundWithFriendbot(publicKey: string): Promise<void> {
+  assertRecoveryCleared();
   const url = `${config.friendbotUrl}?addr=${encodeURIComponent(publicKey)}`;
   let lastError: Error | undefined;
   for (let attempt = 1; attempt <= 4; attempt += 1) {
@@ -95,6 +98,7 @@ export async function loadBalances(publicKey: string): Promise<AccountBalances> 
 // Idempotent: returns { hash: null } if the trustline already exists.
 // A trustline locks 0.5 XLM of base reserve on the account.
 export async function ensureUsdcTrustline(secret: string): Promise<{ hash: string | null; alreadyExisted: boolean }> {
+  assertRecoveryCleared();
   const source = Keypair.fromSecret(secret);
   const server = horizon();
   const account = await server.loadAccount(source.publicKey());
@@ -108,6 +112,8 @@ export async function ensureUsdcTrustline(secret: string): Promise<{ hash: strin
     .setTimeout(60)
     .build();
   tx.sign(source);
+  assertRecoveryCleared();
+  merchantContext()?.assertSessionActive?.();
   const result = await server.submitTransaction(tx);
   return { hash: result.hash, alreadyExisted: false };
 }
@@ -119,6 +125,7 @@ export async function sendPayment(options: {
   memo: string | null;
   asset?: InvoiceAsset;
 }): Promise<{ hash: string }> {
+  assertRecoveryCleared();
   const source = Keypair.fromSecret(options.sourceSecret);
   const server = horizon();
   const account = await server.loadAccount(source.publicKey());
@@ -135,6 +142,8 @@ export async function sendPayment(options: {
   if (options.memo) builder.addMemo(Memo.text(options.memo));
   const tx = builder.setTimeout(60).build();
   tx.sign(source);
+  assertRecoveryCleared();
+  merchantContext()?.assertSessionActive?.();
   const result = await server.submitTransaction(tx);
   return { hash: result.hash };
 }
@@ -149,6 +158,7 @@ export async function transactionLedger(txHash: string): Promise<number | null> 
 // The merchant key signs only the fee-bump envelope (it pays the fee); it never
 // signs the inner payment, and this is never used for refunds.
 export async function submitFeeBumpedPayment(innerXdr: string): Promise<{ hash: string; innerHash: string; feeCharged: string | null }> {
+  assertRecoveryCleared();
   const passphrase = config.networkPassphrase || Networks.TESTNET;
   const parsed = TransactionBuilder.fromXDR(innerXdr, passphrase);
   if (!(parsed instanceof Transaction)) throw new Error("Send a normal signed transaction, not a fee-bump.");
@@ -156,6 +166,8 @@ export async function submitFeeBumpedPayment(innerXdr: string): Promise<{ hash: 
   const check = checkFeeBumpPolicy(parsed, merchant.publicKey(), config.feeBumpMaxBaseFee);
   if (!check.ok) throw new Error(check.reason);
   const bump = buildFeeBump({ inner: parsed, feeSource: merchant, networkPassphrase: passphrase });
+  assertRecoveryCleared();
+  merchantContext()?.assertSessionActive?.();
   const result = await horizon().submitTransaction(bump);
   const feeCharged = (result as { fee_charged?: string | number }).fee_charged;
   return { hash: result.hash, innerHash: parsed.hash().toString("hex"), feeCharged: feeCharged != null ? String(feeCharged) : null };
@@ -170,6 +182,7 @@ export async function buildSignedPayment(options: {
   asset?: InvoiceAsset;
   fee?: string;
 }): Promise<Transaction> {
+  assertRecoveryCleared();
   const source = Keypair.fromSecret(options.sourceSecret);
   const account = await horizon().loadAccount(source.publicKey());
   const builder = new TransactionBuilder(account, {
@@ -188,6 +201,7 @@ export async function buildSignedPayment(options: {
 // sponsors the reserves and pays the fee. Both keys sign (seller ops are
 // sourced from the seller, so the seller must agree).
 export async function createSponsoredSeller(sponsorSecret: string, seller: Keypair): Promise<{ hash: string; ledger: number | null }> {
+  assertRecoveryCleared();
   const sponsor = Keypair.fromSecret(sponsorSecret);
   const server = horizon();
   const account = await server.loadAccount(sponsor.publicKey());
@@ -197,6 +211,8 @@ export async function createSponsoredSeller(sponsorSecret: string, seller: Keypa
     networkPassphrase: config.networkPassphrase || Networks.TESTNET,
   });
   tx.sign(sponsor, seller);
+  assertRecoveryCleared();
+  merchantContext()?.assertSessionActive?.();
   const result = await server.submitTransaction(tx);
   const ledger = (result as { ledger?: number }).ledger;
   return { hash: result.hash, ledger: typeof ledger === "number" ? ledger : null };

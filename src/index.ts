@@ -1,5 +1,6 @@
 import { initializeMerchantAuth, listMerchantContexts, login, logout, requireMerchant, sessionInfo, type AuthIdentity } from "./merchantAuth.ts";
 import { runWithMerchant } from "./merchantContext.ts";
+import { assertRecoveryCleared } from "./database.ts";
 import express from "express";
 import { localDemoSecurity, localNotFound, safeHttpError } from "./httpSecurity.ts";
 import path from "node:path";
@@ -20,7 +21,7 @@ import {
   syncPayments,
 } from "./invoices.ts";
 import { ROOT_DIR } from "./config.ts";
-import { loadProofs, proofsPath } from "./proofs.ts";
+import { loadProofs } from "./proofs.ts";
 import { parseAnchorChoice } from "./cashoutProvider.ts";
 import { approveCashout, publicCashout, publicProof, refreshCashout, refreshOpenCashouts, startCashout } from "./cashout.ts";
 import { handleMockAnchor, pollMockAnchor } from "./mockAnchor.ts";
@@ -28,6 +29,7 @@ import { loadStore } from "./store.ts";
 import { explorerTxUrl, submitFeeBumpedPayment } from "./stellar.ts";
 
 initializeMerchantAuth();
+assertRecoveryCleared();
 
 const app = express();
 app.disable("x-powered-by");
@@ -123,7 +125,7 @@ app.post("/api/cashouts/:id/approve", async (req, res) => {
 });
 
 // Payment proof log: every payment StallPay has seen, newest first.
-// Kept in data/proofs.json because Horizon/RPC history does not last forever.
+// Persisted within each merchant's transactional SQLite partition.
 app.get("/api/proofs", async (_req, res) => {
   try {
     const store = await loadStore();
@@ -131,7 +133,7 @@ app.get("/api/proofs", async (_req, res) => {
     res.json({
       network: "testnet",
       count: proofs.length,
-      storedIn: path.relative(ROOT_DIR, proofsPath),
+      storedIn: "merchant-scoped SQLite",
       proofs,
     });
   } catch (error) {
