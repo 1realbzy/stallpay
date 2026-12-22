@@ -33,3 +33,5 @@ Reproduce local regression: `npm ci`, `npm run typecheck`, `npm test` (or `node 
 4. Resolve baseline high dependency advisories, refund reconciliation/approval gaps, full isolated ZAP and security verification. Exercise concurrency, retries, unknown states and provider outages with persistent data. Assess licensing and contracts; run only the planned synthetic workshop until all live gates pass.
 
 No push, public release, Mainnet, actual customer details, or real funds. No new emails.
+
+For the later local controls, test results and remaining scope, see [V2 hardening verification](v2-hardening-verification.md).
