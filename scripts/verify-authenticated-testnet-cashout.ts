@@ -18,8 +18,8 @@ type View = {
 };
 
 async function main() {
-  const live=process.argv.includes("--approve-test-transaction"), preflight=process.argv.includes("--preflight-only");
-  assert(live!==preflight, "Choose --preflight-only (no financial mutation) or --approve-test-transaction (one explicit Testnet withdrawal).");
+  const live=process.argv.includes("--approve-test-transaction"), preflight=process.argv.includes("--preflight-only"), authOnly=process.argv.includes("--auth-preflight-only");
+  assert([live,preflight,authOnly].filter(Boolean).length===1, "Choose exactly one of --auth-preflight-only, --preflight-only, or --approve-test-transaction.");
   const base = new URL(process.env.STALLPAY_TESTNET_HTTP_BASE ?? "http://127.0.0.1:3000");
   assert(base.protocol === "http:" && ["127.0.0.1", "localhost"].includes(base.hostname) &&
     base.pathname === "/" && !base.username && !base.password && !base.search && !base.hash, "Loopback HTTP only.");
@@ -57,6 +57,10 @@ async function main() {
     assert(signedIn.data.principalId && signedIn.data.principalId===loggedIn.data.principalId, "Server-resolved staff principal must match the signed-in session.");
     assert.equal(signedIn.data.role,"owner","Use the fixture owner for this combined prepare-and-approve runner.");
     for(const permission of ["withdrawal.prepare","financial.approve","reconcile.run"])assert(signedIn.data.permissions?.includes(permission),"Required financial role permission absent.");
+    if(authOnly){
+      console.log(JSON.stringify({scope:"authentication only; no external network or financial mutation",merchantId:loggedIn.data.merchantId,principalId:signedIn.data.principalId,role:signedIn.data.role,merchantPublicKey:merchant.publicKey(),authenticationVerified:true},null,2));
+      return;
+    }
     const rootResponse=await fetch("https://horizon-testnet.stellar.org/",{redirect:"error",signal:AbortSignal.timeout(20000)});
     assert(rootResponse.ok,"Official Horizon Testnet unavailable.");
     const root=await rootResponse.json() as {network_passphrase:string};
