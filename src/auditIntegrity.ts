@@ -84,6 +84,20 @@ function domainDigest(db:DatabaseSync,header:DomainHeader):string {
 function domainPayload(db:DatabaseSync,header:DomainHeader) {
   return {merchantId:header.merchant_id,domain:header.domain,revision:header.revision,digest:domainDigest(db,header)};
 }
+// Stable authorization state is also anchored, including hashed session tokens
+// and revocations. last_seen is the only intentionally volatile session field
+// excluded; rate limit counters are not authority state.
+function identityDigest(db:DatabaseSync):string {
+  const tables=["merchant_accounts","merchant_principals","merchant_sessions","merchant_recovery_codes","merchant_mfa_recovery_codes"];
+  const values=tables.map(table=>{
+    if(!exists(db,table))return [table,[]];
+    const rows=db.prepare(`SELECT * FROM ${table}`).all();
+    const normalized=rows.map(row=>Object.entries(row).filter(([k,v])=>!(table==="merchant_sessions"&&k==="last_seen")&&v!==null).sort(([a],[b])=>a.localeCompare(b)));
+    normalized.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    return [table,normalized];
+  });
+  return digest(values);
+}
 function recoveryDigest(db:DatabaseSync):string|null {
   const row=db.prepare("SELECT restored_at,cleared_at FROM stallpay_recovery_state WHERE singleton=1").get();
   return row?digest(row):null;
@@ -113,6 +127,7 @@ export function initializeAuditChain(db:DatabaseSync,legacy:boolean):void {
   for(const row of authRows(db))append(db,"legacy-auth",authPayload(row),false);
   const recovery=recoveryDigest(db);
   if(recovery)append(db,"recovery",{action:"legacy-snapshot",stateDigest:recovery},false);
+  append(db,"identity",{reason:legacy?"legacy-bootstrap":"fresh-schema",digest:identityDigest(db)},false);
 }
 
 export function appendFinancialDomainAudit(db:DatabaseSync,merchantId:string,domain:string):void {
@@ -134,9 +149,13 @@ export function appendMerchantAudit(db:DatabaseSync,input:MerchantAuditInput):vo
     db.prepare("INSERT INTO merchant_audit(id,merchant_id,session_id,action,outcome,request_id,happened_at) VALUES(?,?,?,?,?,?,?)")
       .run(row.id,row.merchant_id,row.session_id,row.action,row.outcome,row.request_id,row.happened_at);
   }
-  append(db,"auth",authPayload(row));
+  append(db,"auth",{...authPayload(row),identityDigest:identityDigest(db)});
 }
 
+export function appendIdentityAudit(db:DatabaseSync,reason:string):void {
+  if(!/^[a-z0-9-]{1,80}$/.test(reason))throw new Error("Invalid identity audit reason.");
+  append(db,"identity",{reason,digest:identityDigest(db)});
+}
 export function appendRecoveryAudit(db:DatabaseSync,action:"restored"|"acknowledged",details:Record<string,unknown>):void {
   append(db,"recovery",{action,...details,stateDigest:recoveryDigest(db)});
 }
@@ -146,6 +165,7 @@ function verifyInside(db:DatabaseSync) {
   const domains=new Map<string,{digest:string;revision:number}>();
   const auth=new Map<string,string>();
   let recovery:string|null=null;
+  let identity:string|undefined;
   for(const row of chain.rows){
     const p=JSON.parse(row.payload) as Record<string,unknown>;
     if(row.kind==="domain"||row.kind==="legacy-domain"){
@@ -158,6 +178,10 @@ function verifyInside(db:DatabaseSync) {
     }else if(row.kind==="auth"||row.kind==="legacy-auth"){
       if(typeof p.id!=="string"||typeof p.digest!=="string"||!HEX.test(p.digest)||auth.has(p.id))throw new Error("Invalid mirrored auth audit record.");
       auth.set(p.id,p.digest);
+      if(row.kind==="auth"){if(typeof p.identityDigest!=="string"||!HEX.test(p.identityDigest))throw new Error("Auth entry missing identity digest.");identity=p.identityDigest;}
+    }else if(row.kind==="identity"){
+      if(typeof p.digest!=="string"||!HEX.test(p.digest))throw new Error("Invalid identity audit entry.");
+      identity=p.digest;
     }else if(row.kind==="recovery"){
       if(typeof p.stateDigest!=="string"||!HEX.test(p.stateDigest))throw new Error("Invalid recovery audit entry.");
       recovery=p.stateDigest;
@@ -176,6 +200,7 @@ function verifyInside(db:DatabaseSync) {
   }
   if(auth.size)throw new Error("Mirrored auth audit row missing from database.");
   if(recovery!==recoveryDigest(db))throw new Error("Recovery fence does not match authenticated audit history.");
+  if(!equal(identity,identityDigest(db)))throw new Error("Authorization identity state does not match authenticated audit history.");
   return {chainId:chain.chainId,sequence:chain.sequence,tailMac:chain.tailMac};
 }
 export function verifyAuditIntegrity(db:DatabaseSync):{chainId:string;sequence:number;tailMac:string} {

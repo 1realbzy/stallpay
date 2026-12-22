@@ -4,7 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { currentMerchantId, merchantContext } from "./merchantContext.ts";
-import { assertAuditKey, initializeAuditChain, verifyAuditIntegrity, appendFinancialDomainAudit, appendRecoveryAudit } from "./auditIntegrity.ts";
+import { assertAuditKey, initializeAuditChain, verifyAuditIntegrity, appendFinancialDomainAudit, appendRecoveryAudit, appendIdentityAudit } from "./auditIntegrity.ts";
 import { assertCurrentKeyVersion } from "./keyring.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -318,6 +318,7 @@ export function restoreDatabase(source:string,destination:string):void {
         const now=Date.now();
         if(tableExists(restored,"merchant_sessions"))restored.prepare("UPDATE merchant_sessions SET revoked_at=COALESCE(revoked_at,?)").run(now);
         restored.prepare("INSERT INTO stallpay_recovery_state(singleton,restored_at,cleared_at) VALUES(1,?,NULL) ON CONFLICT(singleton) DO UPDATE SET restored_at=excluded.restored_at,cleared_at=NULL").run(now);
+        appendIdentityAudit(restored,"restore-session-revocation");
         appendRecoveryAudit(restored,"restored",{restoredAt:now});
         verifyAuditIntegrity(restored);
       });
