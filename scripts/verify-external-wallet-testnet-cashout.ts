@@ -81,6 +81,8 @@ async function main() {
     authTx.sign(merchant);
     const started = await request<{cashout:View}>("/api/cashouts","POST",{anchor:"mock",amount:"2",signedChallenge:authTx.toXDR(),challengeBinding:challenge.challengeBinding},{"Idempotency-Key":randomUUID()});
     let view = started.data.cashout;
+    const replayedChallenge=await fetch(new URL("/api/cashouts",base),{method:"POST",headers:{cookie,"x-csrf-token":csrf,"content-type":"application/json",origin:base.origin,"Idempotency-Key":randomUUID()},body:JSON.stringify({anchor:"mock",amount:"2",signedChallenge:authTx.toXDR(),challengeBinding:challenge.challengeBinding})});
+    assert(replayedChallenge.status>=400&&replayedChallenge.status<500,"Consumed SEP10 challenge must reject replay with a new idempotency key.");
     assert(view.mock && view.account===merchant.publicKey() && view.status==="incomplete");
     console.log("Created mock cashout",view.id,"anchor transaction",view.anchorTxId);
     await request("/mock-anchor/sep24/webapp/submit","POST",{id:view.anchorTxId,amount:"2",momoNetwork:"MTN MoMo",momoNumber:"0240000000"});
@@ -108,6 +110,9 @@ async function main() {
     assert(approver.permissions.includes("financial.approve")&&approver.permissions.includes("reconcile.run")&&!approver.permissions.includes("withdrawal.prepare"));
     view=(await request<{cashout:View}>(`/api/cashouts/${view.id}/approve`,"POST",{revision})).data.cashout;
     assert(view.approval?.released && view.approval.revision===revision && view.paymentPlan?.xdr);
+    const replayedApproval=await fetch(new URL(`/api/cashouts/${view.id}/approve`,base),{method:"POST",headers:{cookie,"x-csrf-token":csrf,"content-type":"application/json",origin:base.origin},body:JSON.stringify({revision})});
+    assert(replayedApproval.status>=400&&replayedApproval.status<500,"Consumed approval revision must reject replay before signing.");
+
     const tx=TransactionBuilder.fromXDR(view.paymentPlan.xdr,Networks.TESTNET);
     assert(tx instanceof Transaction);
     assert.equal(tx.signatures.length,0); assert.equal(tx.source,merchant.publicKey()); assert.equal(tx.operations.length,1);
@@ -138,7 +143,7 @@ async function main() {
     for(let i=0;i<20&&view.status!=="completed";i++){await wait(1200);view=await refresh();}
     assert.equal(view.status,"completed");assert.equal(view.memoCheck?.ok,true);assert(view.transaction?.external_transaction_id?.startsWith("MOCK-MOMO-"));
     const balanceAfter=await loadBalances(merchant.publicKey()), anchorAfter=await loadBalances(anchor.publicKey());
-    console.log(JSON.stringify({network:"Stellar Testnet (no real funds)",scope:"authenticated merchant actual canonical USDC ledger + simulated mock MoMo settlement",merchantId:loggedIn.data.merchantId,makerPrincipalId:signedIn.data.principalId,approverPrincipalId:approver.principalId,makerRole:signedIn.data.role,approverRole:approver.role,cashoutId:view.id,anchorTxId:view.anchorTxId,revision,expectedHash:expected,observedHash:observed.hash,ledgerClosedAt:observed.created_at,successful:observed.successful,source:pay.from,destination:pay.to,asset:pay.asset_code,issuer:pay.asset_issuer,amount:pay.amount,memo:observed.memo,merchantUsdcBefore:balanceBefore.usdc,merchantUsdcAfter:balanceAfter.usdc,anchorUsdcBefore:anchorBefore.usdc,anchorUsdcAfter:anchorAfter.usdc,appStatus:view.status,ledgerVerified:view.memoCheck.ok,simulatedPayoutReference:view.transaction?.external_transaction_id,history:view.history},null,2));
+    console.log(JSON.stringify({network:"Stellar Testnet (no real funds)",scope:"authenticated merchant actual canonical USDC ledger + simulated mock MoMo settlement",merchantId:loggedIn.data.merchantId,makerPrincipalId:signedIn.data.principalId,approverPrincipalId:approver.principalId,makerRole:signedIn.data.role,approverRole:approver.role,challengeReplayDenied:replayedChallenge.status,makerApprovalDenied:refused.status,approvalReplayDenied:replayedApproval.status,cashoutId:view.id,anchorTxId:view.anchorTxId,revision,expectedHash:expected,observedHash:observed.hash,ledgerClosedAt:observed.created_at,successful:observed.successful,source:pay.from,destination:pay.to,asset:pay.asset_code,issuer:pay.asset_issuer,amount:pay.amount,memo:observed.memo,merchantUsdcBefore:balanceBefore.usdc,merchantUsdcAfter:balanceAfter.usdc,anchorUsdcBefore:anchorBefore.usdc,anchorUsdcAfter:anchorAfter.usdc,appStatus:view.status,ledgerVerified:view.memoCheck.ok,simulatedPayoutReference:view.transaction?.external_transaction_id,history:view.history},null,2));
   } catch(error) {
     if(submittedHash) console.error("A Testnet submission was attempted for hash",submittedHash,"; reconcile that hash before taking another action.");
     throw error;
