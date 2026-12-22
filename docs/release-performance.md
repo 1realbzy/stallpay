@@ -34,3 +34,31 @@ Profiling showed one invoice create caused 33 complete integrity scans, with mos
 - Decodes/validates the HMAC key once per fresh full chain traversal instead of repeating conversion for every row, but verifies every MAC, sequence, mirrored domain and authorization state; no cross-request cache or omitted evidence check.
 
 Remaining overhead is substantial (22 full verifications per invoice create; latency grows with audit/financial record volume), and this single-host synchronous SQLite design blocks the event loop during verification. Keep pilot bounded; measure growing data, realistic staff workload, independent host CPU/memory and process separation; do not extrapolate from 4 merchants to high-scale production. Further architecture changes need separately reviewed integrity and concurrency design, not weakening checks for speed. No expensive hardware, hosted database, deployment or real transactions were introduced.
+
+## Final integrated runtime retest
+
+The exact integrated runtime `b2953eed4678ab732bbf943986f802c537bac294` was extracted with `git archive` into a fresh isolated directory, installed with `npm ci --offline` from a populated package cache (139 packages), and passed `npm run typecheck`. No canonical dependency installation was reused. Only the benchmark harness was copied from this follow-up: OS-assigned port 0, captured from the real server bind; no runtime changes. The same legacy custodial owner workload was rerun, then `BENCH_WALLET_MODE=external-staff node --import tsx scripts/benchmark-release.ts` exercised four public-key-only merchant wallets, each with actual owner, clerk and viewer MFA sessions. Clerk created invoices, owner reconciled and viewer read invoice details and dashboard. This mode does not test signed wallet payouts; only synthetic ledger receipts. Four merchants were active concurrently per stage, not 12 simultaneous clients. The results below report complete HTTP requests and application semantic checks.
+
+| Stage | Legacy p95 ms | Public-only multi-staff p95 ms | Legacy req/s | Public-only multi-staff req/s |
+|---|---:|---:|---:|---:|
+| mfa-login | 323 | 248 | 12.32 | 15.84 |
+| mfa-login-clerk | n/a | 228 | n/a | 17.42 |
+| mfa-login-viewer | n/a | 351 | n/a | 11.32 |
+| invoice-create | 1058 | 1129 | 8.15 | 6.31 |
+| payment-reconciliation-first | 1185 | 1210 | 3.37 | 3.30 |
+| payment-reconciliation-replay | 1012 | 1270 | 5.20 | 4.26 |
+| invoice-detail-read | 895 | 989 | 5.93 | 5.80 |
+| dashboard | 772 | 563 | 7.46 | 8.82 |
+
+| Aggregate | Legacy owner | Public-only multi-staff |
+|---|---:|---:|
+| Requests | 112 | 120 |
+| Failures | 0 | 0 |
+| Full audit scans | 2184 | 2264 |
+| Stage wall time (s) | 17.08 | 19.46 |
+| CPU seconds | 18.77 | 22.13 |
+| Inclusive full audit time (s) | 12.23 | 14.51 |
+| Peak sampled RSS (MiB) | 261.0 | 259.4 |
+| Verified final audit entries | 231 | 255 |
+
+Both modes verified 40 invoices, 40 exact payments, 40 proofs, 40 proposals, 160 decisions and 16 synthetic ledger query calls; 0 HTTP or semantic failures. The legacy run retained 29.8% fewer full audit verifications than the original profiled baseline (2184 vs 3112), reflecting added authorization checks since the first optimization. These runs are sequential but shared-host contention remains uncontrolled; no statistically significant latency claims. Full audit scans still dominate CPU and latency at this size, especially for invoice/detail and repeated reconciliation. No external socket or DNS connection allowed by harness, no ledger submission.
