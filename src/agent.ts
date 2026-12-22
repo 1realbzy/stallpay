@@ -119,7 +119,6 @@ async function applyDecision(
     };
   }
 
-  if(decision.action==="propose_refund" && merchantContext() && !merchantContext()?.principalId && (merchantContext()?.externalWallet||merchantContext()?.multiStaff))return {log:{...logBase,outcome:{status:"noop",detail:"Authenticated staff must prepare refund."}}};
   const proposal = await buildProposal(store, observation, decision, now);
   if (!decision.requiresApproval) {
     autoApprove(store, proposal, now, "Policy allows auto-approving this message draft. Nothing was sent.");

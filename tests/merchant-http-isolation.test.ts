@@ -109,7 +109,7 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
     assert.equal((await call(sv,aForm.pathname+aForm.search)).status,403);
     assert.equal((await call(sr,aForm.pathname+aForm.search)).status,403);
     assert.equal((await call(sb,aForm.pathname+aForm.search)).status,404);
-    assert.equal((await call(sa,aForm.pathname+aForm.search)).status,200);
+    assert.equal((await call(sa,aForm.pathname+aForm.search)).status,403);
     const form={id:ca.anchorTxId,amount:"2",momoNetwork:"MTN MoMo",momoNumber:"0240000000"};
     assert.ok((await call(sb,"/mock-anchor/sep24/webapp/submit","POST",form)).status>=400);
     assert.equal((await call(sc,"/mock-anchor/sep24/webapp/submit","POST",form)).status,200);
@@ -145,14 +145,14 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
     const proofsB=await (await call(sb,"/api/proofs")).json();assert.ok(!JSON.stringify(proofsB).includes(ca.anchorTxId));
     // Real refund proposal fixture with independently prepared exact envelope.
     const rid=randomUUID(),oid=randomUUID(), payer=Keypair.fromSecret(ka.buyerSecret).publicKey();
-    await runWithMerchant(contexts.a,()=>updateStore(s=>{
+    await runWithMerchant({...contexts.a,multiStaff:true},()=>updateStore(s=>{
       const i=s.invoices.find(v=>v.id===invoice.id)!;i.paidXlm="1.25";i.status="overpaid";
       const paymentId=randomUUID();i.paymentIds.push(paymentId);
       s.payments.push({id:paymentId,pagingToken:"7",transactionHash:"8".repeat(64),from:payer,to:a.merchantPublicKey,asset:"XLM",amount:"1.25",memo:i.memo,createdAt:new Date().toISOString(),match:"overpaid",invoiceId:i.id});
       const refund=buildUnsignedRefund({sourcePublicKey:a.merchantPublicKey,sequence:"20",destination:payer,amount:"0.25",asset:"XLM",memo:"RF-"+i.memo});
       const terms=transactionTerms({xdr:refund.xdr!,source:a.merchantPublicKey,recipient:payer,amount:"0.25",asset:"XLM",memo:refund.memo,memoType:"text",scope:rid});
       s.proposals.push({id:rid,createdAt:new Date().toISOString(),kind:"money",type:"propose_refund",status:"pending",invoiceId:i.id,paymentId,fingerprint:"isolated-refund",reason:"Synthetic fixture",decidedBy:"rules",requiresApproval:true,refund,operationId:oid,approvalRevision:terms.revision,approvalExpiresAt:terms.expiresAt});
-      s.financialOperations!.push({id:oid,kind:"refund",resourceId:rid,state:"review",terms,history:[]});
+      s.financialOperations!.push({id:oid,preparation:{actor:"system",merchantId:a.id,separate:true,principalId:undefined,sessionId:undefined},kind:"refund",resourceId:rid,state:"review",terms,history:[]});
     }));
     const rf=(await runWithMerchant(contexts.a,loadStore)).financialOperations!.find(o=>o.id===oid)!;
     assert.ok((await call(sb,`/api/agent/proposals/${rid}/approve`,"POST",{revision:rf.terms!.revision})).status>=400);

@@ -71,7 +71,7 @@ export function release(op: FinancialOperation, terms: TransactionTerms, revisio
   if (now.getTime() >= Date.parse(terms.expiresAt)) throw new Error("Transaction approval expired; no payment was authorized.");
   const actor=approvalIdentity();
   if(op.preparation?.separate||merchantContext()?.externalWallet||merchantContext()?.multiStaff){
-    if(!op.preparation?.principalId||op.preparation.merchantId!==actor.merchantId||op.preparation.principalId===actor.principalId)throw new Error("A different authenticated preparer and approver are required.");
+    if(!op.preparation||op.preparation.merchantId!==actor.merchantId||(op.preparation.actor!=="system"&&(!op.preparation.principalId||op.preparation.principalId===actor.principalId)))throw new Error("A different authenticated preparer and approver are required.");
   }
   op.authorization = { ...actor, id: randomUUID(), approvedAt: now.toISOString(), consumedAt: now.toISOString(), revision, expiresAt: terms.expiresAt };
   transition(op, "released", "Single-use authorization consumed to release exact unsigned transaction.", now);

@@ -38,4 +38,4 @@ export function approvalIdentity(): { merchantId: string; actor: "authenticated-
     { merchantId: LEGACY_MERCHANT_ID, actor: "local-cli" };
 }
 
-export function preparationIdentity(){const ctx=merchantContext();return {merchantId:currentMerchantId(),principalId:ctx?.principalId,sessionId:ctx?.sessionId,separate:!!(ctx?.externalWallet||ctx?.multiStaff)};}
+export function preparationIdentity(){const ctx=merchantContext();return {actor:ctx?.principalId?"staff":ctx?"system":"local-cli",merchantId:currentMerchantId(),principalId:ctx?.principalId,sessionId:ctx?.sessionId,separate:!!(ctx?.externalWallet||ctx?.multiStaff)};}

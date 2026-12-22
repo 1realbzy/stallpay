@@ -197,15 +197,18 @@ function approvalOf(value:unknown):ApprovalFields|undefined {
 }
 function enforceNewApprovals(db:DatabaseSync,merchant:string,entries:Entry[]):void {
   const old=db.prepare("SELECT record_id,payload FROM merchant_records WHERE merchant_id=? AND domain='store' AND kind='financialOperations'").all(merchant) as {record_id:string;payload:string}[];
-  const prep=(value:unknown)=>(value as {preparation?:{merchantId:string;principalId?:string;sessionId?:string;separate:boolean}})?.preparation;
+  const prep=(value:unknown)=>(value as {preparation?:{actor?:string;merchantId:string;principalId?:string;sessionId?:string;separate:boolean}})?.preparation;
+  const alreadyApproved=new Set(old.filter(r=>approvalOf(JSON.parse(r.payload))).map(r=>r.record_id));
   const oldPrep=new Map(old.map(r=>[r.record_id,prep(JSON.parse(r.payload))]));
-  const account=tableExists(db,"merchant_accounts")?db.prepare("SELECT merchant_key FROM merchant_accounts WHERE id=?").get(merchant) as {merchant_key:string}|undefined:undefined;
+  const currentEntries=new Map(entries.filter(e=>e.kind==="financialOperations").map(e=>[e.id,e.value]));
+  for(const r of old){const oldValue=JSON.parse(r.payload);const newValue=currentEntries.get(r.record_id) as {challengeHash?:string}|undefined;if(oldValue.preparation&&(!newValue||JSON.stringify(prep(oldValue))!==JSON.stringify(prep(newValue))))throw new Error("Financial preparer is immutable.");if(oldValue.challengeHash!==newValue?.challengeHash&&oldValue.challengeHash)throw new Error("SEP-10 challenge consumption is immutable.");}
+  const account=tableExists(db,"merchant_accounts")?db.prepare("SELECT * FROM merchant_accounts WHERE id=?").get(merchant) as {merchant_key:string}|undefined:undefined;
   const separate=account?.merchant_key==="external:v1"||tableExists(db,"merchant_principals")&&Number((db.prepare("SELECT count(*) n FROM merchant_principals WHERE merchant_id=?").get(merchant) as {n:number}).n)>1;
   for(const entry of entries.filter(e=>e.kind==="financialOperations")){
     const previous=oldPrep.get(entry.id), next=prep(entry.value), approval=approvalOf(entry.value);
-    if(previous&&JSON.stringify(previous)!==JSON.stringify(next))throw new Error("Financial preparer is immutable.");
-    if(!oldPrep.has(entry.id)&&account&&separate){const actor=merchantContext();if(!next?.principalId||!next.sessionId||next.merchantId!==merchant||!next.separate||actor?.principalId!==next.principalId||actor.sessionId!==next.sessionId)throw new Error("Authenticated preparation identity required.");}
-    if(approval&&(separate||next?.separate)&&(!next?.principalId||next.principalId===approval.principalId||next.merchantId!==merchant))throw new Error("Independent financial approver required.");
+    if(oldPrep.has(entry.id)&&JSON.stringify(previous)!==JSON.stringify(next))throw new Error("Financial preparer is immutable.");
+    if(!oldPrep.has(entry.id)&&account&&separate){const actor=merchantContext();if(!next||next.merchantId!==merchant||!next.separate||!((next.actor==="system"&&!actor?.principalId&&!actor?.sessionId&&(entry.value as {kind:string}).kind==="refund"&&!!actor)||(next.actor==="staff"&&next.principalId&&next.sessionId&&actor?.principalId===next.principalId&&actor.sessionId===next.sessionId)))throw new Error("Authenticated preparation identity required.");}
+    if(approval&&!alreadyApproved.has(entry.id)&&(separate||next?.separate)&&(!next||next.merchantId!==merchant||(next.actor!=="system"&&(!next.principalId||next.principalId===approval.principalId))))throw new Error("Independent financial approver required.");
   }
   const prior=new Map(old.map(r=>[r.record_id,approvalOf(JSON.parse(r.payload))]));
   const current=new Map(entries.filter(e=>e.kind==="financialOperations").map(e=>[e.id,approvalOf(e.value)]));
