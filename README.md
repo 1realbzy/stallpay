@@ -119,7 +119,7 @@ the correct merchant identity before importing legacy JSON, following the
 [database migration and recovery runbook](docs/v2-database-operations.md).
 No public signup or Mainnet is available. Read [merchant authentication](docs/v2-merchant-auth.md) for credentials, roles, MFA and operator management. An existing efdc8b4 SQLite database requires the explicit audit bootstrap/migration procedure before startup; never discard or replace its history.
 
-For the controlled pilot, use [the reproducible fixture and usability protocol](docs/v2-pilot-demo-and-usability.md), [Ghana compliance release gates](docs/v2-pilot-compliance.md), [merchant workflow walkthrough](docs/v2-pilot-ui.md), and [key management](docs/v2-pilot-key-management.md). No live pilot, production custody, or regulatory approval is claimed.
+For the controlled pilot, use [the reproducible fixture and usability protocol](docs/v2-pilot-demo-and-usability.md), [Ghana compliance release gates](docs/v2-pilot-compliance.md), [merchant workflow walkthrough](docs/v2-pilot-ui.md), [key management](docs/v2-pilot-key-management.md), and [audit and disaster recovery](docs/v2-pilot-audit-recovery.md). No live pilot, production custody, or regulatory approval is claimed.
 
 ### Testnet demo, step by step
 
@@ -297,7 +297,7 @@ The sample order does not need a language model. If a messy message does not mat
 - No users, no customers, no live shop, no revenue. Tropi Twist is the demo shop name.
 - The mobile money cash-out is a MOCK. No anchor for Ghana is connected yet, and no real MoMo payout happens. SDF's test anchor works end to end but pays out to a fake bank account.
 - StallPay does not send WhatsApp messages. The seller copies replies into the chat.
-- Local-only merchant authentication, tenant-scoped data, transactional SQLite, rate limits and audit logs are implemented. Public HTTPS deployment, distributed capacity, external key custody, and real Ghana settlement remain unverified.
+- Local-only merchant staff authentication/MFA, tenant-scoped data, transactional SQLite, rate limits and authenticated audit history are implemented. Public HTTPS deployment, distributed capacity, external key custody, and real Ghana settlement remain unverified.
 - The cash-out runs from the merchant account, and SEP-10 signs in with the merchant key.
 - M-address SEP-7 links have not been tested in a real wallet app yet; the main QR keeps the G address plus memo.
 - A refund sent without the `RF-` memo does not close its proposal automatically.
