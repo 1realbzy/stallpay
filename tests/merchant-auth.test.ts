@@ -36,7 +36,9 @@ app.post("/api/auth/logout",(_req,res)=>auth.logout(res));
 app.post("/api/cashouts/example/approve",(req,res)=>{
   const merchant=ctx.merchantContext()!;
   const terms={source:Keypair.fromSecret(merchant.merchantSecret).publicKey(),recipient:Keypair.fromSecret(merchant.anchorSecret).publicKey(),amount:"2",asset:"USDC",memo:"test",memoType:"text",hash:"abc",expiresAt:new Date(Date.now()+60000).toISOString(),revision:"rev"};
-  const op: import("../src/financial.ts").FinancialOperation={id:"op",kind:"withdrawal",state:"review",terms,history:[]};
+  // This route isolates middleware and role checks; production HTTP tests exercise
+  // actual persisted maker identity. A multi-staff fixture uses the owner as maker.
+  const op: import("../src/financial.ts").FinancialOperation={id:"op",kind:"withdrawal",state:"review",terms,history:[],preparation:{actor:"staff",merchantId:merchant.id,principalId:merchant.id,sessionId:"fixture-owner-session",separate:!!merchant.multiStaff}};
   financial.release(op,terms,"rev");
   res.json({authorization:op.authorization,merchant:ctx.currentMerchantId(),ignoredBody:req.body.merchantId!==ctx.currentMerchantId()});
 });

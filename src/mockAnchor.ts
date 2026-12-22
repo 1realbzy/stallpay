@@ -317,7 +317,10 @@ export async function handleMockAnchor(
       const store=await loadStore();
       const c=store.cashouts?.find(c=>c.anchorTxId===id);
       const op=store.financialOperations?.find(o=>o.id===c?.operationId);
-      if(!op?.preparation?.principalId||op.preparation.principalId!==merchantContext()?.principalId)return {status:403,body:{error:"Only the original preparer may access this form."}};
+      // Missing and other-tenant records remain indistinguishable; an existing
+      // same-tenant form requires the original preparer's authenticated identity.
+      if(!c||!op)return {status:404,body:{error:"not found"}};
+      if(!op.preparation?.principalId||op.preparation.principalId!==merchantContext()?.principalId)return {status:403,body:{error:"Only the original preparer may access this form."}};
     }
     if (method === "GET" && route === "/sep24/webapp") {
       const state = await loadMockAnchor();
