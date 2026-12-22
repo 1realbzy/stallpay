@@ -30,12 +30,25 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
   const {buildUnsignedRefund}=await import("../src/stellar.ts");
   const {assetKey}=await import("../src/assets.ts");
   const {DatabaseSync}=await import("node:sqlite");
+  const {readDomain,writeDomain}=await import("../src/database.ts");
   const keys=()=>({merchantSecret:Keypair.random().secret(),buyerSecret:Keypair.random().secret(),anchorSecret:Keypair.random().secret()});
   const ka=keys(),kb=keys(), password="only-isolated-"+randomBytes(12).toString("hex");
   const a=await provisionMerchant({email:"merchant-a@example.invalid",password,keys:ka});
   const b=await provisionMerchant({email:"merchant-b@example.invalid",password,keys:kb});
   const contexts={a:{id:a.id,...ka,origin:base},b:{id:b.id,...kb,origin:base}};
   assert.notEqual(a.merchantPublicKey,b.merchantPublicKey);
+  // An existing unscoped SQLite ledger cannot be silently attached to a new
+  // login, and a registered local-demo cannot be opened as an unscoped CLI.
+  const legacyKeys=keys(), snapshot=readDomain("store","local-demo");
+  writeDomain("store",snapshot.version,{},[{kind:"invoices",id:"legacy-test",value:{id:"legacy-test"}}],"local-demo");
+  await assert.rejects(provisionMerchant({email:"legacy@example.invalid",password,legacy:true,keys:legacyKeys}),/existing unscoped SQLite ledger/);
+  const local=readDomain("store","local-demo");
+  writeDomain("store",local.version,{},[],"local-demo"); // disposable fixture only
+  const enrolled=await provisionMerchant({email:"legacy@example.invalid",password,legacy:true,keys:legacyKeys});
+  assert.equal(enrolled.id,"local-demo");
+  assert.throws(()=>readDomain("store","local-demo"),/authenticated context/);
+  assert.throws(()=>writeDomain("store",local.version+1,{},[],"local-demo"),/authenticated context/);
+  assert.throws(()=>runWithMerchant(contexts.a,()=>readDomain("store",b.id)),/scope mismatch/);
   // Prevent the application process from reaching Horizon, a faucet, LLM or
   // any external host. Fixture ledger results are injected in this test only.
   const guard=path.join(dir,"loopback.cjs");

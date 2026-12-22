@@ -112,6 +112,8 @@ export async function provisionMerchant(input:{email:string,password:string,lega
   if(new Set(pubs).size!==3)throw new Error("Three distinct Testnet keys are required.");
   const salt=randomBytes(16).toString("hex"),ph=await passwordHash(input.password,salt);
   use(conn=>tx(conn,()=>{
+    if(input.legacy && conn.prepare("SELECT 1 FROM merchant_records WHERE merchant_id=? LIMIT 1").get(id))
+      throw new Error("Do not enroll an existing unscoped SQLite ledger. Provision a fresh authenticated database, then explicitly migrate verified legacy JSON; preserve the CLI database separately.");
     if(conn.prepare("SELECT 1 FROM merchant_accounts WHERE merchant_public IN (?,?,?) OR buyer_public IN (?,?,?) OR anchor_public IN (?,?,?)").get(...pubs,...pubs,...pubs))throw new Error("A wallet is already enrolled.");
     conn.prepare("INSERT INTO merchant_accounts VALUES(?,?,?,?,?,?,?,?,?,?,0,?)").run(id,email,ph,salt,encrypt(keys.merchantSecret,id,"merchant"),encrypt(keys.buyerSecret,id,"buyer"),encrypt(keys.anchorSecret,id,"anchor"),...pubs,Date.now());
     conn.prepare("INSERT INTO merchant_audit VALUES(?,?,?,?,?,?,?)").run(randomUUID(),id,null,"merchant.provision","success",null,Date.now());

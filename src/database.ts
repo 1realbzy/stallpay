@@ -3,7 +3,7 @@ import { mkdirSync, openSync, closeSync, chmodSync, existsSync, lstatSync, copyF
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { currentMerchantId } from "./merchantContext.ts";
+import { currentMerchantId, merchantContext } from "./merchantContext.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const databaseDir = process.env.STALLPAY_DATA_DIR ? path.resolve(process.env.STALLPAY_DATA_DIR) : path.join(root, "data");
@@ -107,11 +107,21 @@ export function readDomain(domain:Domain, merchant=currentMerchantId()):DomainSn
   const db=openDatabase();
   try {
     db.exec("BEGIN");
-    try { const snapshot=readInTransaction(db,merchant,domain); db.exec("COMMIT"); return snapshot; }
+    try { requireRuntimeScope(db,merchant); const snapshot=readInTransaction(db,merchant,domain); db.exec("COMMIT"); return snapshot; }
     catch(error) { db.exec("ROLLBACK"); throw error; }
   } finally { db.close(); }
 }
 
+// Runtime request scope always matches the authenticated context. Once the
+// reserved CLI tenant is enrolled, unscoped legacy CLI calls cannot read or
+// mutate its data; use an authenticated merchant or a separate demo DB.
+function requireRuntimeScope(db:DatabaseSync, merchant:string):void {
+  const active=merchantContext();
+  if(active && active.id!==merchant)throw new Error("Merchant scope mismatch.");
+  if(!active && merchant==="local-demo" && tableExists(db,"merchant_accounts") &&
+     db.prepare("SELECT 1 FROM merchant_accounts WHERE id=?").get(merchant))
+    throw new Error("Enrolled merchant requires explicit authenticated context.");
+}
 function tableExists(db:DatabaseSync,name:string):boolean {
   return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
 }
@@ -194,7 +204,7 @@ function replaceInTransaction(db:DatabaseSync,merchant:string,domain:Domain,vers
 export function writeDomain(domain:Domain,version:number,metadata:Record<string,unknown>,entries:Entry[],merchant=currentMerchantId()):void {
   merchantId(merchant);
   const db=openDatabase();
-  try { withImmediateTransaction(db,()=>replaceInTransaction(db,merchant,domain,version,metadata,entries)); }
+  try { withImmediateTransaction(db,()=>{requireRuntimeScope(db,merchant);replaceInTransaction(db,merchant,domain,version,metadata,entries);}); }
   finally { db.close(); }
 }
 
