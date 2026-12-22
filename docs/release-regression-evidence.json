@@ -1,0 +1,74 @@
+{
+  "testedCommit": "b6be7350e34e8f24d5d978aaa3956a86e429d44f",
+  "node": "v24.24.0",
+  "npm": "11.21.3",
+  "setup": "fresh git archive, npm ci with independent tree, typecheck and JavaScript syntax passed",
+  "regressionRuns": [
+    {
+      "run": 1,
+      "tests": 131,
+      "suites": 32,
+      "pass": 131,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 27770.909411
+    },
+    {
+      "run": 2,
+      "tests": 131,
+      "suites": 32,
+      "pass": 131,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 28337.284654
+    },
+    {
+      "run": 3,
+      "tests": 131,
+      "suites": 32,
+      "pass": 131,
+      "fail": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "todo": 0,
+      "duration_ms": 24876.344952
+    }
+  ],
+  "dependencyAudit": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 0,
+      "critical": 0,
+      "total": 0
+    },
+    "dependencies": {
+      "prod": 124,
+      "dev": 42,
+      "optional": 27,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 165
+    }
+  },
+  "offlineRehearsal": {
+    "mode": "OFFLINE SYNTHETIC REHEARSAL",
+    "onChainTransfers": 0,
+    "realMoMoPayouts": 0,
+    "paymentEnvelopesSigned": 0,
+    "checks": [
+      "Public-only merchant wallet record (no merchant seed in server DB or environment); real MFA and four roles",
+      "GHS 45 synthetic order parsed and three real invoices saved via loopback HTTP",
+      "Real matcher read simulated receipts: exact, underpaid, overpaid, two unmatched and no double credit on replay",
+      "Clerk denied refund approval; separate approver released exact unsigned synthetic refund, not sent",
+      "MOCK 2-USDC withdrawal: external sign-in challenge, same request reused, unsigned exact review, simulated ledger and MoMo accepted separately",
+      "All four sessions revoked and protected dashboard denied"
+    ]
+  },
+  "assessment": "Three consecutive independent Node test process runs on identical clean installed source; hosted Actions workflow included but not run; no remote push or public deployment."
+}
