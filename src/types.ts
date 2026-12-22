@@ -187,6 +187,7 @@ export type AgentProposal = {
   refund?: RefundPlan;
   operationId?: string;
   approvalRevision?: string;
+  approvalExpiresAt?: string;
   matches?: RankedMatch[];
   chosenInvoiceId?: string | null;
   approvedAt?: string;

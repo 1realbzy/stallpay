@@ -267,5 +267,6 @@ it("rejects out-of-range and non-exact Stellar amounts before provider work", ()
   assert.equal(isStellarAmount("922337203685.4775808"), false);
   assert.equal(isStellarAmount("0.00000001"), false);
   assert.equal(isStellarAmount("1e-7"), false);
+  assert.equal(isStellarAmount(2 as unknown as string), false);
   assert.equal(isStellarAmount("0.0000001"), true);
 });

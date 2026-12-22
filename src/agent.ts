@@ -173,6 +173,7 @@ async function buildProposal(
       const id = randomUUID();
       base.operationId = id;
       base.approvalRevision = terms.revision;
+      base.approvalExpiresAt = terms.expiresAt;
       financialOps(store).push({ id, kind: "refund", resourceId: base.id, state: "review", terms, history: [{ state: "review", at: now.toISOString(), detail: "Exact refund awaiting approval." }] });
     }
   }

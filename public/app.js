@@ -642,6 +642,7 @@ function proposalCard(proposal, actionable = false) {
     proposal.message ? `<label>Draft message</label><textarea rows="8" readonly>${escapeHtml(proposal.message)}</textarea>` : "",
     proposal.refund
       ? `<p>Refund ${escapeHtml(proposal.refund.amountXlm)} ${escapeHtml(proposal.refund.asset || "XLM")} to <span class="mono">${escapeHtml(proposal.refund.destination)}</span>. Memo ${escapeHtml(proposal.refund.memo)}.</p>
+         ${proposal.approvalExpiresAt ? `<p>Review expires ${escapeHtml(new Date(proposal.approvalExpiresAt).toLocaleString())}.</p>` : ""}
          <p class="muted">${escapeHtml(proposal.refund.note)}</p>
          ${proposal.refundTxHash ? `<p>Refund seen on chain: <a href="https://stellar.expert/explorer/testnet/tx/${escapeHtml(proposal.refundTxHash)}" target="_blank" rel="noreferrer">${shorten(proposal.refundTxHash)}</a></p>` : ""}
          ${proposal.refund.sep7Tx ? `<p class="sep7 mono">${escapeHtml(proposal.refund.sep7Tx)}</p>` : ""}

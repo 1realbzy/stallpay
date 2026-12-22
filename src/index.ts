@@ -87,7 +87,8 @@ app.get("/api/cashouts", async (_req, res) => {
 app.post("/api/cashouts", async (req, res) => {
   try {
     const anchor = parseAnchorChoice(req.body?.anchor);
-    const record = await startCashout({ anchor, amount: String(req.body?.amount ?? ""), idempotencyKey: String(req.header("Idempotency-Key") ?? "") });
+    if (typeof req.body?.amount !== "string") throw new Error("Send the exact withdrawal amount as a decimal string.");
+    const record = await startCashout({ anchor, amount: req.body.amount, idempotencyKey: String(req.header("Idempotency-Key") ?? "") });
     res.status(201).json({ cashout: publicCashout(record, (await loadStore()).financialOperations) });
   } catch (error) {
     res.status(400).json({ error: messageOf(error) });
