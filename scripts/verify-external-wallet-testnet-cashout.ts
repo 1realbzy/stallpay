@@ -10,7 +10,7 @@ import { USDC_TESTNET_ISSUER } from "../src/assets.ts";
 import { horizon, loadBalances } from "../src/stellar.ts";
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-type Session = {merchantId:string;principalId:string;merchantPublicKey:string;role:string;permissions:string[];csrfToken:string};
+type Session = {merchantId:string;principalId:string;merchantPublicKey:string;role:string;permissions:string[];csrfToken:string;externalWallet:boolean};
 type View = {
   id: string; anchorTxId: string; mock: boolean; account: string; status: string;
   interactiveUrl: string; memoCheck: { ok: boolean } | null;
@@ -64,6 +64,7 @@ async function main() {
     assert.equal(signedIn.data.merchantId,loggedIn.data.merchantId);
     assert.equal(signedIn.data.merchantPublicKey,merchant.publicKey());
     assert(signedIn.data.principalId && signedIn.data.principalId===loggedIn.data.principalId, "Server-resolved staff principal must match the signed-in session.");
+    assert.equal(signedIn.data.externalWallet,true,"External-wallet server identity required.");
     assert.equal(signedIn.data.role,"clerk","Use separate clerk maker and approver identities.");
     for(const permission of ["withdrawal.prepare","reconcile.run"])assert(signedIn.data.permissions?.includes(permission),"Required maker permission absent.");
     assert(!signedIn.data.permissions.includes("financial.approve"));
@@ -106,7 +107,7 @@ async function main() {
     assert(checkedApprover.cookie&&checkedApprover.data.csrfToken);cookie=checkedApprover.cookie.split(";")[0];csrf=checkedApprover.data.csrfToken;
     const approver=(await request<Session>("/api/auth/session")).data;
     assert.equal(approver.merchantId,signedIn.data.merchantId);assert.equal(approver.merchantPublicKey,merchant.publicKey());
-    assert.equal(approver.role,"approver");assert.notEqual(approver.principalId,signedIn.data.principalId);
+    assert.equal(approver.externalWallet,true);assert.equal(approver.role,"approver");assert.notEqual(approver.principalId,signedIn.data.principalId);
     assert(approver.permissions.includes("financial.approve")&&approver.permissions.includes("reconcile.run")&&!approver.permissions.includes("withdrawal.prepare"));
     view=(await request<{cashout:View}>(`/api/cashouts/${view.id}/approve`,"POST",{revision})).data.cashout;
     assert(view.approval?.released && view.approval.revision===revision && view.paymentPlan?.xdr);
