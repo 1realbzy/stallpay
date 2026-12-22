@@ -1,0 +1,2 @@
+# RFC 6238 Appendix B public SHA-1 TOTP test vector, not an enrolled factor.
+426eb9d7792d20fbbb27d64fde9c68f0df9698e4:tests/mfa.test.ts:generic-api-key:6
