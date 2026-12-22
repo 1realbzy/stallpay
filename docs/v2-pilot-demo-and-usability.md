@@ -143,3 +143,15 @@ Use [pilot-usability-results.csv](pilot-usability-results.csv) with one row per 
 ### Stop rules
 
 Stop/lock the test if a participant enters real customer or bank details, an external provider is activated, Mainnet is reachable, a session/role or ledger approval cannot be verified, a provider result is ambiguous, a cross-merchant record leaks, or an operation appears duplicated/misreported. Preserve only sanitized incident metadata and reconcile with the engineering team; do not send or repeat any payment to repair a demo. Report unresolved security or usability blockers as such. Continue synthetic-only work until the release and legal gates in [pilot readiness](v2-pilot-readiness.md) are met.
+
+## 3. Executed pilot authentication preflight (sanitized)
+
+**PASS, 2026-12-22**, on integrated commit `b42af1bb64f88ae39515b980fdd82aa656ca1632`. A separate fresh worktree and private **unfunded** fixture generated with the no-network fixture command were used. No previous wallet keys or data were reused.
+
+- Local app health returned `{"ok":true,"network":"testnet","name":"StallPay"}`.
+- Provisioned the disposable owner with the fixture keys and enrolled a genuine TOTP factor through the operator-only command. Derived a fresh one-time code using the app's TOTP implementation from the protected disposable enrollment output. No MFA bypass or real user credentials.
+- Executed `verify-authenticated-testnet-cashout.ts --auth-preflight-only` against the loopback app. Login, server-resolved merchant and staff principal, owner role and required financial permissions, session check and logout all passed.
+- SQLite integrity/foreign keys/schema verification passed. Independent read-only checks verified the active keyring version `pilot-v1`, MFA secret stored encrypted under that version, merchant/session principal identity binding and persisted logout revocation. HMAC-authenticated audit verification passed; the chain contained nine events including the successful login and logout.
+- **Zero financial operations**, no faucet/funding request, no Horizon request and no new on-chain transfer. Temporary external socket, DNS, TLS and HTTP-fetch guards were used for the local run; explicit external socket/HTTPS probes were denied. This is an application-level test guard, not OS-enforced network isolation.
+
+The read-only recorded-proof rechecker separately reverified both historical successful 2-USDC Testnet payments on official Horizon during this phase. This pilot authentication preflight does not claim a newly executed payout or prove actual merchant usability, SeevCash integration, production readiness, or real MoMo settlement. None of the generated fixture, credentials, keyring, recovery codes, audit key, or DB were committed or bundled.
