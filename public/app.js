@@ -65,7 +65,8 @@ function renderCashouts(cashouts) {
         <p class="mono">Anchor tx ${escapeHtml(c.anchorTxId)}${t.withdraw_memo ? ` · memo ${escapeHtml(t.withdraw_memo)} (${escapeHtml(t.withdraw_memo_type || "text")})` : ""}</p>
         ${c.status === "incomplete" ? `<p><a href="${escapeHtml(c.interactiveUrl)}" target="_blank" rel="noreferrer">Open the anchor form${c.mock ? " (MOCK)" : ""}</a></p>` : ""}
         ${plan && c.status === "pending_user_transfer_start" ? `<p>Send ${escapeHtml(plan.amount)} USDC to <span class="mono">${shorten(plan.destination)}</span> with memo <span class="mono">${escapeHtml(plan.memo)}</span>. Unsigned transaction for your wallet:</p><p class="sep7 mono">${escapeHtml(plan.sep7Tx)}</p>` : ""}
-        ${c.memoCheck ? `<p>${c.memoCheck.ok ? "Memo check: the on-chain payment carries the anchor's memo." : `Memo check failed: ${escapeHtml(c.memoCheck.problems.join(" "))}`}</p>` : ""}
+        ${c.memoCheck ? `<p>${c.memoCheck.ok ? "Ledger check: the payment matches the original plan." : `Memo check failed: ${escapeHtml(c.memoCheck.problems.join(" "))}`}</p>` : ""}
+        ${c.status === "unknown_settlement" ? `<p class="muted">Settlement is not verified. Do not send another payment. Check status again.</p>` : ""}
         ${t.external_transaction_id ? `<p>Payout ref ${escapeHtml(t.external_transaction_id)}</p>` : ""}
         <ol class="history">${history}</ol>
         <div class="row"><button type="button" class="secondary" data-cashout-refresh="${escapeHtml(c.id)}">Check status</button></div>

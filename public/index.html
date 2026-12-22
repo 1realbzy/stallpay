@@ -216,7 +216,7 @@
             anchor's form, then sends USDC to the anchor's account with the anchor's memo.
             The default anchor is a <strong>MOCK</strong> run by StallPay itself: the USDC payment is a
             real testnet payment, but the mobile money payout is simulated and no real money moves.
-            StallPay prepares the payment unsigned; the seller signs it.
+            StallPay prepares the payment unsigned; the seller signs it. Cash-out is completed only after both Stellar payment and provider settlement are verified.
           </p>
         </div>
       </div>
@@ -226,6 +226,7 @@
         <select id="cashout-anchor">
           <option value="mock" selected>MOCK anchor (MTN MoMo, Telecel, AT — simulated)</option>
           <option value="testanchor">testanchor.stellar.org (SDF test anchor, bank form)</option>
+          <option value="seevcash" disabled>SeevCash (waiting for verified Testnet access)</option>
         </select>
         <button type="submit">Start cash-out</button>
       </form>

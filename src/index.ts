@@ -238,7 +238,7 @@ app.post("/api/demo-pay", async (req, res) => {
   }
 });
 
-const server = app.listen(config.port, () => {
+const server = app.listen(config.port, "127.0.0.1", () => {
   console.log(`StallPay running on http://localhost:${config.port} (Stellar Testnet)`);
 });
 
