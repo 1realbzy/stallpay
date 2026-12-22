@@ -1,3 +1,4 @@
+import { sealProviderSecret, openProviderSecret } from "./merchantAuth.ts";
 import { merchantContext } from "./merchantContext.ts";
 import { authorizationBound } from "./financial.ts";
 import { randomUUID } from "node:crypto";
@@ -100,8 +101,8 @@ export async function startCashout(input: { anchor: AnchorChoice; amount: string
     const record: CashoutRecord = {
       id: randomUUID(), operationId, anchor: endpoints.name, mock: endpoints.mock,
       anchorTxId: started.id, account: merchant.publicKey(), amountRequested: input.amount,
-      interactiveUrl: started.url, status: "incomplete", history: [{ status: "incomplete", at: now, note: "Withdrawal started." }],
-      transaction: null, paymentPlan: null, memoCheck: null, token, createdAt: now, updatedAt: now,
+      interactiveUrl: sealProviderSecret(started.url,operationId,"interactive"), status: "incomplete", history: [{ status: "incomplete", at: now, note: "Withdrawal started." }],
+      transaction: null, paymentPlan: null, memoCheck: null, token:sealProviderSecret(token,operationId,"token"), createdAt: now, updatedAt: now,
     };
     await updateStore((store) => {
       if (store.cashouts?.some((r) => r.anchor === record.anchor && r.anchorTxId === started.id)) throw new Error("Duplicate provider transaction ID.");
@@ -128,7 +129,30 @@ function canonicalAmount(amount: string): string {
 function quoteSnapshot(t: Sep24Transaction): Record<string, unknown> {
   const raw = t as unknown as Record<string, unknown>;
   return Object.fromEntries(["amount_in", "amount_in_asset", "amount_fee", "amount_out", "amount_out_asset", "withdraw_anchor_account",
-    "withdraw_memo", "withdraw_memo_type", "momo_network", "momo_number_masked"].map((key) => [key, raw[key] ?? null]));
+    "withdraw_memo", "withdraw_memo_type", "momo_network", "momo_number_masked"].map((key) => {
+      const value=raw[key]??null;
+      if(value!==null&&(typeof value!=="string"||value.length>128))throw new Error("Invalid provider quote field.");
+      if(value!==null && ["amount_in","amount_fee","amount_out"].includes(key) && !/^\d{1,12}(?:\.\d{1,7})?$/.test(value as string))throw new Error("Invalid provider amount field.");
+      if(value!==null&&key==="momo_number_masked"&&!/^\d{3}\*{4}\d{3}$/.test(value as string))throw new Error("Provider supplied an unmasked recipient.");
+      if(value!==null&&key==="momo_network"&&!["MTN MoMo","Telecel Cash","AirtelTigo Money"].includes(value as string))throw new Error("Unsupported mock recipient network.");
+      return [key,value];
+    }));
+}
+// Persist only the reviewed/necessary status evidence. Provider messages,
+// interactive URLs, customer payloads and arbitrary fields never enter this
+// transaction snapshot; unproven ledger/payout references are omitted.
+function sanitizeProviderTransaction(t:Sep24Transaction,record:CashoutRecord,ledgerVerified:boolean,payoutVerified:boolean):Record<string,unknown>{
+  const result:Record<string,unknown>={id:record.anchorTxId,status:t.status,kind:"withdrawal"};
+  try {
+    const quote=quoteSnapshot(t);
+    for(const [key,value] of Object.entries(quote)){
+      if(!record.mock&&key.startsWith("momo_"))continue;
+      if(value!==null)result[key]=value;
+    }
+  }catch{/* malformed untrusted quote not persisted */}
+  if(ledgerVerified)result.stellar_transaction_id=t.stellar_transaction_id;
+  if(payoutVerified)result.external_transaction_id=t.external_transaction_id;
+  return result;
 }
 function validateQuote(record: CashoutRecord, t: Sep24Transaction): void {
   if (!t.amount_in || !isStellarAmount(t.amount_in) || compareXlm(t.amount_in, record.amountRequested) !== 0) {
@@ -196,7 +220,7 @@ export async function refreshCashout(id: string, deps: {
   let t: Sep24Transaction;
   try {
     const { endpoints, fetchImpl } = await (deps.provider ?? anchorFor)(provider);
-    t = await getSep24Transaction(endpoints, record.token, record.anchorTxId, fetchImpl);
+    t = await getSep24Transaction(endpoints, openProviderSecret(record.token,record.operationId??record.id,"token"), record.anchorTxId, fetchImpl);
   } catch {
     // A timeout or malformed response cannot tell us whether the provider
     // received a payment. Persist uncertainty instead of suggesting resend.
@@ -233,7 +257,7 @@ export async function refreshCashout(id: string, deps: {
         quote = quoteSnapshot(t);
         terms = cashoutTerms({ ...record, paymentPlan, approvedQuote: quote });
       }
-    } catch (error) { problems.push(error instanceof Error ? error.message : "Invalid provider terms."); }
+    } catch (error) { problems.push("Provider terms invalid or unavailable; reconcile against exact reviewed terms."); }
   }
   if (hash || t.status === "completed") {
     if (!op?.authorization || !op.terms || !paymentPlan || hash !== op.terms.hash) problems.push("Provider hash does not match an approved, released payment.");
@@ -284,7 +308,7 @@ export async function refreshCashout(id: string, deps: {
       memoCheck = { ok: false, checkedAt: now, problems: ["Ledger transaction already assigned."] };
     }
     applied = true;
-    r.transaction = t as unknown as Record<string, unknown>;
+    r.transaction = sanitizeProviderTransaction(t,r,ledgerVerified,payoutVerified);
     r.paymentPlan = paymentPlan;
     r.approvedQuote = quote;
     if (terms && !current.terms) current.terms = terms;
@@ -307,7 +331,7 @@ export async function refreshCashout(id: string, deps: {
   });
   const updated = next.cashouts!.find((item) => item.id === id)!;
   if (applied && updated.status !== record.status) {
-    await recordTransactionProof(proofFromCashoutStatus(updated, { ...t,
+    await recordTransactionProof(proofFromCashoutStatus(updated, { ...(sanitizeProviderTransaction(t,updated,ledgerVerified,payoutVerified) as unknown as Sep24Transaction),
       amount_in: updated.paymentPlan?.amount ?? updated.amountRequested,
       withdraw_anchor_account: updated.paymentPlan?.destination ?? null,
       withdraw_memo: updated.paymentPlan?.memo ?? null,
@@ -342,6 +366,16 @@ export function publicCashout(record: CashoutRecord, operations: import("./finan
   const op = operations.find((o) => o.id === record.operationId);
   const released = authorizationBound(op) && op?.state === "released" && !op.ledgerHash && !!op.authorization && !!op.terms && op.authorization.revision === op.terms.revision && record.status === "pending_user_transfer_start" && Date.now() < Date.parse(op.authorization.expiresAt);
   const status = (record.status === "completed" && !verifiedCompletion(record, op)) || (op?.authorization && !authorizationBound(op)) ? "unknown_settlement" : record.status;
+  let interactiveUrl="";
+  if(status==="incomplete"){
+    try {
+      const plain=openProviderSecret(record.interactiveUrl,record.operationId??record.id,"interactive");
+      if(safeInteractive({...record,interactiveUrl:plain})) {
+        const url=new URL(plain);
+        interactiveUrl=record.mock&&merchantContext()?.origin?new URL(url.pathname+url.search,merchantContext()!.origin).href:plain;
+      }
+    }catch{/* Unverified legacy/corrupt provider link stays hidden. */}
+  }
   // Wallet-facing UI requires these display fields, not arbitrary provider
   // payloads, customer data, callback links, or provider auth credentials.
   const fields = ["amount_in", "amount_fee", "amount_out", "amount_out_asset", "withdraw_memo", "withdraw_memo_type"];
@@ -352,7 +386,7 @@ export function publicCashout(record: CashoutRecord, operations: import("./finan
     status,
     approval: op?.terms ? { revision: op.terms.revision, expiresAt: op.terms.expiresAt, state: op.state, released } : null,
     paymentPlan: paymentPlan ? { ...paymentPlan, xdr: released ? paymentPlan.xdr : null, sep7Tx: released ? paymentPlan.sep7Tx : null } : null,
-    interactiveUrl: status === "incomplete" && safeInteractive(record) ? (record.mock && merchantContext()?.origin ? new URL(new URL(record.interactiveUrl).pathname + new URL(record.interactiveUrl).search, merchantContext()!.origin).href : record.interactiveUrl) : "",
+    interactiveUrl,
     transaction: transaction ? Object.fromEntries(fields.flatMap((k) => {
       const v = k === "external_transaction_id" ? op?.payoutReference : approvedQuote ? approvedQuote[k] : transaction[k];
       return typeof v === "string" ? [[k, v]] : [];

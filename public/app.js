@@ -588,6 +588,11 @@ async function api(url, options = {}) {
     ...options,
     headers: { "content-type": "application/json", ...(options.headers || {}), ...(csrfToken ? {"x-csrf-token":csrfToken}: {}) },
   });
+  const actualMerchant=response.headers.get("X-StallPay-Merchant");
+  if (signedIn && actualMerchant && actualMerchant!==activeMerchantId) {
+    showSession(null); location.reload();
+    throw new Error("Merchant session changed. Reloading.");
+  }
   const data = await response.json();
   if (response.status === 401 && signedIn) { showSession(null); location.reload(); }
   if (!response.ok) throw new Error(data.error || "Request failed");
@@ -656,7 +661,8 @@ function proposalCard(proposal, actionable = false) {
       ? `<p>Refund ${escapeHtml(proposal.refund.amountXlm)} ${escapeHtml(proposal.refund.asset || "XLM")} to <span class="mono">${escapeHtml(proposal.refund.destination)}</span>. Memo ${escapeHtml(proposal.refund.memo)}.</p>
          ${proposal.approvalExpiresAt ? `<p>Review expires ${escapeHtml(new Date(proposal.approvalExpiresAt).toLocaleString())}.</p>` : ""}
          <p class="muted">${escapeHtml(proposal.refund.note)}</p>
-         ${proposal.refundTxHash ? `<p>Refund seen on chain: <a href="https://stellar.expert/explorer/testnet/tx/${escapeHtml(proposal.refundTxHash)}" target="_blank" rel="noreferrer">${shorten(proposal.refundTxHash)}</a></p>` : ""}
+         ${proposal.refundTxHash ? `<p>${proposal.authorizationUnverified ? "Historical refund evidence; authorization unverified:" : "Refund seen on chain:"} <a href="https://stellar.expert/explorer/testnet/tx/${escapeHtml(proposal.refundTxHash)}" target="_blank" rel="noreferrer">${shorten(proposal.refundTxHash)}</a></p>` : ""}
+         ${proposal.authorizationUnverified ? `<p>Authorization unverified. Reconcile this historical operation manually.</p>` : ""}
          ${proposal.refund.sep7Tx ? `<p class="sep7 mono">${escapeHtml(proposal.refund.sep7Tx)}</p>` : ""}
          ${proposal.refund.xdr ? `<p class="label">Unsigned XDR</p><pre class="xdr">${escapeHtml(proposal.refund.xdr)}</pre>` : ""}`
       : "",

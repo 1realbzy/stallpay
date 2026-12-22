@@ -1,5 +1,5 @@
 import { merchantContext } from "./merchantContext.ts";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Horizon, Keypair, Networks, WebAuth } from "@stellar/stellar-sdk";
@@ -215,7 +215,7 @@ export type MockResponse = { status: number; body: unknown; html?: string };
 
 function requireToken(state: MockAnchorState, authorization: string | undefined): string {
   const token = authorization?.replace(/^Bearer\s+/i, "") ?? "";
-  const entry = state.tokens[token];
+  const entry = state.tokens[createHash("sha256").update(token).digest("hex")];
   if (!entry || entry.exp < Date.now()) throw Object.assign(new Error("MOCK anchor: missing or expired SEP-10 token"), { status: 403 });
   return entry.account;
 }
@@ -246,7 +246,8 @@ export async function handleMockAnchor(
       if (merchantContext() && clientAccountID !== Keypair.fromSecret(merchantContext()!.merchantSecret).publicKey()) return { status: 403, body: { error: "Wrong merchant account" } };
       const token = `mock.${randomBytes(18).toString("hex")}`;
       await withState((state) => {
-        state.tokens[token] = { account: clientAccountID, exp: Date.now() + 60 * 60 * 1000 };
+        for(const [key,value] of Object.entries(state.tokens))if(value.exp<Date.now())delete state.tokens[key];
+        state.tokens[createHash("sha256").update(token).digest("hex")] = { account: clientAccountID, exp: Date.now() + 60 * 60 * 1000 };
       });
       return { status: 200, body: { token, mock: true } };
     }

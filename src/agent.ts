@@ -327,7 +327,7 @@ function publicProposal(proposal: AgentProposal, operations: import("./financial
   const op = operations.find((o) => o.id === proposal.operationId);
   const released = authorizationBound(op) && proposal.status === "approved" && op?.state === "released" && !!op.authorization &&
     op.terms?.revision === op.authorization.revision && Date.now() < Date.parse(op.authorization.expiresAt);
-  return { ...proposal, refund: { ...proposal.refund, xdr: released ? proposal.refund.xdr : null,
+  return { ...proposal, authorizationUnverified: ["approved","completed"].includes(proposal.status) && !authorizationBound(op), refund: { ...proposal.refund, xdr: released ? proposal.refund.xdr : null,
     sep7Tx: released ? proposal.refund.sep7Tx : null, sep7Pay: null } };
 }
 

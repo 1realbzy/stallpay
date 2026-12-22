@@ -1,11 +1,11 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, chmodSync } from "node:fs";
+import { mkdirSync, chmodSync, openSync, closeSync } from "node:fs";
 import path from "node:path";
 import type { Request, Response, RequestHandler } from "express";
 import { Keypair } from "@stellar/stellar-sdk";
 import { ROOT_DIR } from "./config.ts";
-import { LEGACY_MERCHANT_ID, runWithMerchant, type MerchantContext } from "./merchantContext.ts";
+import { LEGACY_MERCHANT_ID, merchantContext, runWithMerchant, type MerchantContext } from "./merchantContext.ts";
 
 const derive = (password:string,salt:Buffer) => new Promise<Buffer>((resolve,reject)=>scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024},(error,result)=>error?reject(error):resolve(result)));
 const SESSION_IDLE = 30 * 60_000;
@@ -26,6 +26,7 @@ function masterKey(): Buffer {
 }
 function db(): DatabaseSync {
   mkdirSync(path.dirname(DB),{recursive:true,mode:0o700});
+  try {closeSync(openSync(DB,"wx",0o600));}catch(error){if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;}
   const conn = new DatabaseSync(DB);
   try {
     chmodSync(DB, 0o600);
@@ -82,6 +83,19 @@ function decrypt(value:string,id:string,slot:string):string {
   decipher.setAAD(Buffer.from(`stallpay:v1:${id}:${slot}`));
   decipher.setAuthTag(parts[1]);
   return Buffer.concat([decipher.update(parts[2]),decipher.final()]).toString();
+}
+// Provider bearer credentials and interactive capability URLs are encrypted
+// with merchant+operation+slot authenticated data. Historical CLI plaintext
+// cannot be replayed under a new authenticated merchant context.
+export function sealProviderSecret(value:string,operationId:string,slot:"token"|"interactive"):string {
+  const ctx=merchantContext();
+  return ctx?"sealed:v1:"+encrypt(value,ctx.id,`provider:${operationId}:${slot}`):value;
+}
+export function openProviderSecret(value:string,operationId:string,slot:"token"|"interactive"):string {
+  const ctx=merchantContext();
+  if(!ctx){if(value.startsWith("sealed:v1:"))throw new Error("Authenticated merchant context required for provider credential.");return value;}
+  if(!value.startsWith("sealed:v1:"))throw new Error("Legacy provider credential requires manual reconciliation.");
+  return decrypt(value.slice(10),ctx.id,`provider:${operationId}:${slot}`);
 }
 function normalizeEmail(value:unknown):string {
   if(typeof value!=="string"||value.length>254)return "";
@@ -148,6 +162,7 @@ export async function login(req:Request,res:Response):Promise<void> {
   const token=randomBytes(32).toString("base64url"), tokenHash=hash(token), id=randomUUID(), now=Date.now();
   const previous=tokenFrom(req);
   use(c=>tx(c,()=>{
+    if(!c.prepare("SELECT 1 FROM merchant_accounts WHERE id=? AND password_hash=? AND disabled=0").get(row.id,row.password_hash))throw new Error("Credentials changed; sign in again.");
     // Rotate and revoke a prior token presented during login; clean expired ones.
     if(previous)c.prepare("UPDATE merchant_sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL").run(now,hash(previous));
     c.prepare("DELETE FROM merchant_sessions WHERE created_at<? OR revoked_at<?").run(now-SESSION_MAX,now-SESSION_MAX);
@@ -193,6 +208,7 @@ export const requireMerchant:RequestHandler=(req,res,next)=>{
     if(!use(c=>c.prepare("SELECT 1 FROM merchant_sessions s JOIN merchant_accounts m ON m.id=s.merchant_id WHERE s.id=? AND s.merchant_id=? AND s.revoked_at IS NULL AND s.last_seen>? AND s.created_at>? AND m.disabled=0").get(identity.merchant.sessionId!,merchantId,Date.now()-SESSION_IDLE,Date.now()-SESSION_MAX)))throw new Error("Merchant session expired or revoked.");
   };
   res.locals.identity=identity;
+  res.setHeader("X-StallPay-Merchant",merchantId);
   // Record attempt before handlers run, and completion with only route template/status; no request bodies, cookies or secrets.
   const route=(
     ["/api/auth/logout","/api/parse","/api/invoices","/api/cashouts","/api/sync","/api/agent/run","/api/agent/policy","/api/demo-pay","/api/fee-bump","/mock-anchor/auth","/mock-anchor/sep24/webapp/submit","/mock-anchor/sep24/transactions/withdraw/interactive"].find(x=>req.path===x)
@@ -217,4 +233,24 @@ export function logout(res:Response):void {
 }
 export function listMerchantContexts():MerchantContext[] {
   return use(c=>(c.prepare("SELECT * FROM merchant_accounts WHERE disabled=0 ORDER BY id").all() as unknown as Merchant[]).map(row=>merchantContextFrom(row)));
+}
+
+// Operator-only lifecycle management; there is intentionally no HTTP admin
+// endpoint. A password reset and account disable revoke every active session.
+export async function administerMerchant(emailInput:string, action:"disable"|"enable"|"revoke-sessions"|"reset-password", password?:string):Promise<void>{
+  initializeMerchantAuth();
+  const email=normalizeEmail(emailInput);if(!email)throw new Error("Invalid email.");
+  let salt:string|undefined,passwordDigest:string|undefined;
+  if(action==="reset-password"){
+    if(typeof password!=="string"||password.length<12||password.length>128)throw new Error("Provide a password of 12–128 characters.");
+    salt=randomBytes(16).toString("hex");passwordDigest=await passwordHash(password,salt);
+  }
+  use(c=>tx(c,()=>{
+    const account=c.prepare("SELECT id FROM merchant_accounts WHERE email=?").get(email) as {id:string}|undefined;
+    if(!account)throw new Error("Merchant not found.");
+    if(action==="disable"||action==="enable")c.prepare("UPDATE merchant_accounts SET disabled=? WHERE id=?").run(action==="disable"?1:0,account.id);
+    if(action==="reset-password")c.prepare("UPDATE merchant_accounts SET password_hash=?, salt=? WHERE id=?").run(passwordDigest!,salt!,account.id);
+    if(action!=="enable")c.prepare("UPDATE merchant_sessions SET revoked_at=? WHERE merchant_id=? AND revoked_at IS NULL").run(Date.now(),account.id);
+    c.prepare("INSERT INTO merchant_audit VALUES(?,?,?,?,?,?,?)").run(randomUUID(),account.id,null,"merchant."+action,"success",null,Date.now());
+  }));
 }

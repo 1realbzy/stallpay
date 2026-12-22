@@ -31,6 +31,7 @@ initializeMerchantAuth();
 
 const app = express();
 app.disable("x-powered-by");
+app.set("case sensitive routing",true);
 app.use(localDemoSecurity(config.port));
 app.use(express.json({ limit: "32kb" }));
 app.use(express.static(path.join(ROOT_DIR, "public")));
