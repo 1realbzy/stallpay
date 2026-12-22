@@ -1,19 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { Horizon } from "@stellar/stellar-sdk";
+import { Horizon, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
 import { assetLabel } from "./assets.ts";
 import { config } from "./config.ts";
-import { mockAnchorEndpoints, mockAnchorFetch } from "./mockAnchor.ts";
+import { anchorFor, type AnchorChoice } from "./cashoutProvider.ts";
+export { anchorFor, type AnchorChoice } from "./cashoutProvider.ts";
 import { proofFromTransaction, recordTransactionProof } from "./proofs.ts";
 import {
   buildWithdrawPayment,
   checkAnchorPayment,
-  discoverAnchor,
   getSep24Transaction,
   sep10Token,
   startInteractiveWithdraw,
   TERMINAL_STATUSES,
-  type AnchorEndpoints,
-  type FetchLike,
+  isStellarAmount,
   type Sep24Transaction,
 } from "./sep24.ts";
 import { horizon, loadSequenceNumber, merchantKeypair } from "./stellar.ts";
@@ -26,13 +25,6 @@ import type { CashoutRecord, ProofRecord } from "./types.ts";
 // public test anchor (testanchor.stellar.org): real SEP-10/SEP-24, test money.
 // StallPay authenticates with SEP-10 (signing a challenge, not a payment) and
 // prepares the payment to the anchor unsigned; the seller signs it.
-export type AnchorChoice = "mock" | "testanchor";
-
-export async function anchorFor(choice: AnchorChoice): Promise<{ endpoints: AnchorEndpoints; fetchImpl: FetchLike }> {
-  if (choice === "mock") return { endpoints: mockAnchorEndpoints(), fetchImpl: mockAnchorFetch() };
-  return { endpoints: await discoverAnchor("testanchor.stellar.org"), fetchImpl: fetch as unknown as FetchLike };
-}
-
 export function proofFromCashoutStatus(record: CashoutRecord, t: Sep24Transaction, at: string): ProofRecord {
   const hash = t.stellar_transaction_id ?? "";
   const label = record.mock ? "MOCK anchor" : record.anchor;
@@ -70,6 +62,7 @@ export function proofFromCashoutStatus(record: CashoutRecord, t: Sep24Transactio
 }
 
 export async function startCashout(input: { anchor: AnchorChoice; amount: string }): Promise<CashoutRecord> {
+  if (!isStellarAmount(input.amount)) throw new Error("Enter a positive USDC amount with up to seven decimal places.");
   const { endpoints, fetchImpl } = await anchorFor(input.anchor);
   const merchant = merchantKeypair();
   const token = await sep10Token(endpoints, merchant, config.networkPassphrase, fetchImpl);
@@ -89,8 +82,8 @@ export async function startCashout(input: { anchor: AnchorChoice; amount: string
     account: merchant.publicKey(),
     amountRequested: input.amount,
     interactiveUrl: started.url,
-    status: t.status,
-    history: [{ status: t.status, at: now, note: endpoints.mock ? "MOCK anchor: withdrawal started" : "withdrawal started" }],
+    status: cashoutStatus(t, false),
+    history: [{ status: cashoutStatus(t, false), at: now, note: endpoints.mock ? "MOCK anchor: withdrawal started" : "withdrawal started" }],
     transaction: t as unknown as Record<string, unknown>,
     paymentPlan: null,
     memoCheck: null,
@@ -101,18 +94,25 @@ export async function startCashout(input: { anchor: AnchorChoice; amount: string
   await updateStore((store) => {
     store.cashouts = [...(store.cashouts ?? []), record];
   });
-  await recordTransactionProof(proofFromCashoutStatus(record, t, now));
+  await recordTransactionProof(proofFromCashoutStatus(record, { ...t, status: record.status === "unknown_settlement" ? "pending_anchor" : t.status, stellar_transaction_id: null }, now));
   return record;
 }
 
-async function onChainUsdcPayment(hash: string, to: string) {
+export function cashoutStatus(t: Sep24Transaction, validated: boolean): string {
+  if (t.status !== "completed") return t.status;
+  return validated && typeof t.external_transaction_id === "string" && t.external_transaction_id.trim()
+    ? "completed" : "unknown_settlement";
+}
+
+async function onChainUsdcPayment(hash: string, to: string, account: string) {
   const ops = await horizon().operations().forTransaction(hash).call();
   const tx = await horizon().transactions().transaction(hash).call();
+  if (!tx.successful || tx.hash !== hash || tx.source_account !== account) return null;
   const memo = typeof tx.memo === "string" ? tx.memo : null;
   for (const op of ops.records) {
     if (op.type !== "payment") continue;
     const p = op as Horizon.ServerApi.PaymentOperationRecord;
-    if (p.to !== to) continue;
+    if (p.to !== to || p.from !== account) continue;
     const asset = p.asset_type === "native" ? "XLM" : `${p.asset_code}:${p.asset_issuer}`;
     return { memo, memoType: tx.memo_type ?? null, to: p.to, asset, amount: p.amount };
   }
@@ -126,7 +126,9 @@ export async function refreshCashout(id: string): Promise<CashoutRecord> {
   const store = await loadStore();
   const record = (store.cashouts ?? []).find((item) => item.id === id);
   if (!record) throw new Error("Cash-out not found");
-  const { endpoints, fetchImpl } = await anchorFor(record.mock ? "mock" : "testanchor");
+  if (record.status === "completed" && record.settlementVerifiedAt) return record;
+  const provider = record.mock ? "mock" : record.anchor === "testanchor.stellar.org" ? "testanchor" : "seevcash";
+  const { endpoints, fetchImpl } = await anchorFor(provider);
   const t = await getSep24Transaction(endpoints, record.token, record.anchorTxId, fetchImpl);
   const now = new Date().toISOString();
 
@@ -140,32 +142,55 @@ export async function refreshCashout(id: string): Promise<CashoutRecord> {
     });
   }
   let memoCheck = record.memoCheck ?? null;
-  if (t.stellar_transaction_id && !memoCheck?.ok) {
-    const onChain = await onChainUsdcPayment(t.stellar_transaction_id, t.withdraw_anchor_account ?? "").catch(() => null);
-    const problems = checkAnchorPayment(t, onChain);
+  if (t.stellar_transaction_id || t.status === "completed") {
+    const hash = t.stellar_transaction_id ?? "";
+    const expected = paymentPlan && TransactionBuilder.fromXDR(paymentPlan.xdr, Networks.TESTNET).hash().toString("hex");
+    const problems = !expected || hash !== expected
+      ? ["Provider hash does not match the original unsigned payment plan."]
+      : checkAnchorPayment(
+        { ...t, withdraw_anchor_account: paymentPlan!.destination, withdraw_memo: paymentPlan!.memo,
+          withdraw_memo_type: paymentPlan!.memoType as Sep24Transaction["withdraw_memo_type"], amount_in: paymentPlan!.amount },
+        await onChainUsdcPayment(hash, paymentPlan!.destination, record.account).catch(() => null),
+      );
+    if (record.memoCheck?.ok && record.transaction?.stellar_transaction_id !== hash) {
+      problems.push("Provider transaction hash changed after ledger verification.");
+    }
     memoCheck = { ok: problems.length === 0, problems, checkedAt: now };
   }
 
-  const changed = t.status !== record.status;
+  const status = cashoutStatus(t, memoCheck?.ok === true);
+  const changed = status !== record.status;
+  let applied = false;
   const next = await updateStore((s) => {
     const r = (s.cashouts ?? []).find((item) => item.id === id)!;
+    // Discard an in-flight refresh if another request advanced the record.
+    if (JSON.stringify(r) !== JSON.stringify(record)) return;
+    if (r.memoCheck?.ok && r.transaction?.stellar_transaction_id !== t.stellar_transaction_id) return;
+    applied = true;
     r.transaction = t as unknown as Record<string, unknown>;
     r.paymentPlan = paymentPlan;
     r.memoCheck = memoCheck;
+    r.settlementVerifiedAt = status === "completed" ? now : undefined;
     if (changed) {
-      r.status = t.status;
-      r.history.push({ status: t.status, at: now, stellarTxId: t.stellar_transaction_id ?? null, note: t.message ?? null });
+      r.status = status;
+      r.history.push({ status, at: now, stellarTxId: memoCheck?.ok ? t.stellar_transaction_id ?? null : null });
     }
     r.updatedAt = now;
   });
   const updated = (next.cashouts ?? []).find((item) => item.id === id)!;
-  if (changed) await recordTransactionProof(proofFromCashoutStatus(updated, t, now));
+  if (applied && changed) {
+    await recordTransactionProof(proofFromCashoutStatus(updated, {
+      ...t,
+      status: status === "unknown_settlement" ? "pending_anchor" : t.status,
+      stellar_transaction_id: memoCheck?.ok ? t.stellar_transaction_id : null,
+    }, now));
+  }
   return updated;
 }
 
 export async function refreshOpenCashouts(): Promise<number> {
   const store = await loadStore();
-  const open = (store.cashouts ?? []).filter((item) => !TERMINAL_STATUSES.includes(item.status as never));
+  const open = (store.cashouts ?? []).filter((item) => !TERMINAL_STATUSES.includes(item.status as never) || (item.status === "completed" && !item.settlementVerifiedAt));
   let refreshed = 0;
   for (const record of open) {
     try {
@@ -180,5 +205,5 @@ export async function refreshOpenCashouts(): Promise<number> {
 
 export function publicCashout(record: CashoutRecord) {
   const { token: _token, ...rest } = record;
-  return rest;
+  return { ...rest, status: record.status === "completed" && !record.settlementVerifiedAt ? "unknown_settlement" : record.status };
 }

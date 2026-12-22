@@ -1,5 +1,6 @@
 import { Account, Keypair, Memo, Networks, Operation, TransactionBuilder, WebAuth } from "@stellar/stellar-sdk";
 import { buildSep7TxUri } from "./sep7.ts";
+import { compareXlm } from "./catalogue.ts";
 import { assetKey, stellarAsset } from "./assets.ts";
 
 // Minimal SEP-24 client (interactive withdraw), with SEP-10 auth.
@@ -69,16 +70,23 @@ export type AnchorEndpoints = {
 export const TERMINAL_STATUSES: Sep24Status[] = ["completed", "refunded", "expired", "error", "no_market", "too_small", "too_large"];
 
 // Reads WEB_AUTH_ENDPOINT, TRANSFER_SERVER_SEP0024 and SIGNING_KEY from stellar.toml.
-export async function discoverAnchor(homeDomain: string): Promise<AnchorEndpoints> {
-  const response = await fetch(`https://${homeDomain}/.well-known/stellar.toml`);
+export async function discoverAnchor(homeDomain: string, request: typeof fetch = fetch): Promise<AnchorEndpoints> {
+  const response = await request(`https://${homeDomain}/.well-known/stellar.toml`, { redirect: "error", signal: AbortSignal.timeout(12_000) });
   if (!response.ok) throw new Error(`stellar.toml for ${homeDomain}: ${response.status}`);
   const toml = await response.text();
   const read = (key: string) => toml.match(new RegExp(`^${key}\\s*=\\s*"([^"]+)"`, "m"))?.[1];
+  if (read("NETWORK_PASSPHRASE") !== Networks.TESTNET) throw new Error("Anchor does not advertise Stellar Testnet.");
   const webAuthEndpoint = read("WEB_AUTH_ENDPOINT");
   const transferServerSep24 = read("TRANSFER_SERVER_SEP0024");
   const signingKey = read("SIGNING_KEY");
   if (!webAuthEndpoint || !transferServerSep24 || !signingKey) {
     throw new Error(`${homeDomain} stellar.toml is missing SEP-10 or SEP-24 entries`);
+  }
+  for (const endpoint of [webAuthEndpoint, transferServerSep24]) {
+    const url = new URL(endpoint);
+    if (url.origin !== `https://${homeDomain}` || url.username || url.password || url.hash || url.search) {
+      throw new Error("Anchor advertises an unexpected endpoint.");
+    }
   }
   return { name: homeDomain, mock: false, webAuthEndpoint, transferServerSep24, signingKey, homeDomain };
 }
@@ -90,9 +98,10 @@ export async function sep10Token(
   networkPassphrase: string = Networks.TESTNET,
   fetchImpl: FetchLike = fetch as unknown as FetchLike,
 ): Promise<string> {
+  if (networkPassphrase !== Networks.TESTNET) throw new Error("SEP-10 requires Stellar Testnet.");
   const challengeResponse = await fetchImpl(`${anchor.webAuthEndpoint}?account=${account.publicKey()}`);
   const challenge = (await challengeResponse.json()) as { transaction?: string; error?: string };
-  if (!challenge.transaction) throw new Error(`SEP-10 challenge failed: ${challenge.error ?? challengeResponse.status}`);
+  if (!challengeResponse.ok || !challenge.transaction) throw new Error(`SEP-10 challenge failed: ${challengeResponse.status}`);
   const webAuthDomain = new URL(anchor.webAuthEndpoint).host;
   // Throws unless the anchor's SIGNING_KEY signed it and it is a valid SEP-10 challenge.
   WebAuth.readChallengeTx(challenge.transaction, anchor.signingKey, networkPassphrase, anchor.homeDomain, webAuthDomain);
@@ -104,7 +113,7 @@ export async function sep10Token(
     body: JSON.stringify({ transaction: tx.toXDR() }),
   });
   const token = (await tokenResponse.json()) as { token?: string; error?: string };
-  if (!token.token) throw new Error(`SEP-10 token failed: ${token.error ?? tokenResponse.status}`);
+  if (!tokenResponse.ok || !token.token) throw new Error(`SEP-10 token failed: ${tokenResponse.status}`);
   return token.token;
 }
 
@@ -126,7 +135,12 @@ export async function startInteractiveWithdraw(
   });
   const json = (await response.json()) as { type?: string; url?: string; id?: string; error?: string };
   if (!response.ok || json.type !== "interactive_customer_info_needed" || !json.url || !json.id) {
-    throw new Error(`SEP-24 withdraw failed: ${json.error ?? response.status}`);
+    throw new Error(`SEP-24 withdraw failed: ${response.status}`);
+  }
+  const interactive = new URL(json.url);
+  const expected = new URL(anchor.transferServerSep24);
+  if (interactive.origin !== expected.origin || interactive.username || interactive.password) {
+    throw new Error("Anchor returned an unexpected interactive URL.");
   }
   return { type: json.type, url: json.url, id: json.id };
 }
@@ -141,7 +155,9 @@ export async function getSep24Transaction(
     headers: { authorization: `Bearer ${token}` },
   });
   const json = (await response.json()) as { transaction?: Sep24Transaction; error?: string };
-  if (!json.transaction) throw new Error(`SEP-24 transaction ${id}: ${json.error ?? response.status}`);
+  if (!response.ok || json.transaction?.id !== id || json.transaction.kind !== "withdrawal") {
+    throw new Error(`SEP-24 withdrawal response invalid (HTTP ${response.status}).`);
+  }
   return json.transaction;
 }
 
@@ -162,10 +178,11 @@ export function buildWithdrawPayment(options: {
 }): { xdr: string; sep7Tx: string; amount: string; destination: string; memo: string; memoType: string } {
   const t = options.transaction;
   if (t.status !== "pending_user_transfer_start") throw new Error(`Anchor is not waiting for funds (status ${t.status})`);
-  if (!t.withdraw_anchor_account || !t.withdraw_memo || !t.amount_in) {
+  if (!t.withdraw_anchor_account || !t.withdraw_memo || !t.amount_in || !isStellarAmount(t.amount_in)) {
     throw new Error("Anchor did not give withdraw_anchor_account, withdraw_memo and amount_in");
   }
   const passphrase = options.networkPassphrase ?? Networks.TESTNET;
+  if (passphrase !== Networks.TESTNET) throw new Error("Withdrawal payment requires Stellar Testnet.");
   const tx = new TransactionBuilder(new Account(options.sourcePublicKey, options.sequence), { fee: "1000", networkPassphrase: passphrase })
     .addOperation(Operation.payment({ destination: t.withdraw_anchor_account, asset: stellarAsset("USDC"), amount: t.amount_in }))
     .addMemo(memoFor(t.withdraw_memo_type, t.withdraw_memo))
@@ -193,9 +210,13 @@ export function checkAnchorPayment(
   if (!t.stellar_transaction_id) return ["Anchor has not reported a stellar_transaction_id yet."];
   if (!onChain) return [`No USDC payment found in ${t.stellar_transaction_id}.`];
   const problems: string[] = [];
-  if (onChain.memo !== t.withdraw_memo) problems.push(`Memo ${onChain.memo ?? "(none)"} does not match withdraw_memo ${t.withdraw_memo}.`);
-  if (t.withdraw_anchor_account && onChain.to !== t.withdraw_anchor_account) problems.push("Paid to a different account than withdraw_anchor_account.");
+  if (!t.withdraw_memo || onChain.memo !== t.withdraw_memo || onChain.memoType !== (t.withdraw_memo_type ?? "text")) problems.push(`Memo ${onChain.memo ?? "(none)"} does not match withdraw_memo ${t.withdraw_memo}.`);
+  if (!t.withdraw_anchor_account || onChain.to !== t.withdraw_anchor_account) problems.push("Paid to a different account than withdraw_anchor_account.");
   if (onChain.asset !== assetKey("USDC")) problems.push("Not testnet USDC.");
-  if (t.amount_in && Number(onChain.amount) !== Number(t.amount_in)) problems.push(`Amount ${onChain.amount} does not match amount_in ${t.amount_in}.`);
+  if (!t.amount_in || !isStellarAmount(onChain.amount) || !isStellarAmount(t.amount_in) || compareXlm(onChain.amount, t.amount_in) !== 0) problems.push(`Amount ${onChain.amount} does not match amount_in ${t.amount_in}.`);
   return problems;
+}
+
+export function isStellarAmount(value: string): boolean {
+  return /^(?:0|[1-9]\d{0,11})(?:\.\d{1,7})?$/.test(value) && compareXlm(value, "0") > 0;
 }

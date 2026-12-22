@@ -21,6 +21,17 @@ const ANCHOR = Keypair.random().publicKey();
 const SELLER = Keypair.random().publicKey();
 const BASE = "http://localhost:3000";
 
+const pending = (overrides: Partial<Sep24Transaction> = {}): Sep24Transaction => ({
+  id: "t1",
+  kind: "withdrawal",
+  status: "pending_user_transfer_start",
+  amount_in: "2",
+  withdraw_anchor_account: ANCHOR,
+  withdraw_memo: "MOCKWD-ABC",
+  withdraw_memo_type: "text",
+  ...overrides,
+});
+
 function fresh(): MockAnchorState {
   return { transactions: [], tokens: {}, cursor: "" };
 }
@@ -81,16 +92,7 @@ describe("MOCK anchor SEP-24 withdraw flow", () => {
 });
 
 describe("SEP-24 client helpers", () => {
-  const pending = (overrides: Partial<Sep24Transaction> = {}): Sep24Transaction => ({
-    id: "t1",
-    kind: "withdrawal",
-    status: "pending_user_transfer_start",
-    amount_in: "2",
-    withdraw_anchor_account: ANCHOR,
-    withdraw_memo: "MOCKWD-ABC",
-    withdraw_memo_type: "text",
-    ...overrides,
-  });
+
 
   it("builds the unsigned USDC payment with the anchor's account, memo and amount", () => {
     const plan = buildWithdrawPayment({ transaction: pending(), sourcePublicKey: SELLER, sequence: "5", networkPassphrase: Networks.TESTNET });
@@ -189,4 +191,52 @@ describe("cash-out proof rows", () => {
     assert.match(after.detail!, /amount_out 22.80 GHS/);
     assert.equal(after.ledgerClosedAt, "2026-11-27T07:01:00Z");
   });
+});
+
+describe("safe withdrawal boundaries", () => {
+  it("rejects unsupported and unavailable providers instead of silently starting a mock", async () => {
+    const { anchorFor, parseAnchorChoice } = await import("../src/cashoutProvider.ts");
+    assert.equal(parseAnchorChoice(undefined), "mock");
+    assert.throws(() => parseAnchorChoice("typo"), /Unsupported/);
+    assert.throws(() => parseAnchorChoice(null), /Unsupported/);
+    await assert.rejects(() => anchorFor(parseAnchorChoice("seevcash")), /SeevCash disabled/);
+  });
+
+  it("rejects Mainnet payload construction", () => {
+    assert.throws(() => buildWithdrawPayment({
+      transaction: pending(), sourcePublicKey: SELLER, sequence: "1", networkPassphrase: Networks.PUBLIC,
+    }), /requires Stellar Testnet/);
+  });
+
+  it("requires both ledger verification and provider payout evidence", async () => {
+    const { cashoutStatus, publicCashout } = await import("../src/cashout.ts");
+    const completed = pending({ status: "completed", external_transaction_id: "example-ref" });
+    assert.equal(cashoutStatus(completed, false), "unknown_settlement");
+    assert.equal(cashoutStatus({ ...completed, external_transaction_id: null }, true), "unknown_settlement");
+    assert.equal(cashoutStatus(completed, true), "completed");
+    assert.equal(cashoutStatus({ ...completed, status: "pending_anchor" }, true), "pending_anchor");
+    const old = publicCashout({ status: "completed", token: "secret" } as CashoutRecord);
+    assert.equal(old.status, "unknown_settlement");
+    assert.equal("token" in old, false);
+  });
+
+  it("compares exact amounts and memo types", () => {
+    const t = pending({ stellar_transaction_id: "b".repeat(64), amount_in: "99999999999.0000001" });
+    const p = { memo: "MOCKWD-ABC", memoType: "text", to: ANCHOR, asset: USDC, amount: "99999999999.0000002" };
+    assert.equal(checkAnchorPayment(t, p).length, 1);
+    assert.equal(checkAnchorPayment(t, { ...p, amount: t.amount_in!, memoType: "id" }).length, 1);
+    assert.equal(checkAnchorPayment(t, { ...p, amount: t.amount_in! }).length, 0);
+  });
+});
+
+it("fails closed on the discovery network and endpoint before authentication", async () => {
+  const { discoverAnchor } = await import("../src/sep24.ts");
+  const host = "testanchor.stellar.org";
+  const fixture = (network: string, authHost = host): typeof fetch => async () => new Response(
+    `NETWORK_PASSPHRASE = "${network}"\nSIGNING_KEY = "${ANCHOR}"\nWEB_AUTH_ENDPOINT = "https://${authHost}/auth"\nTRANSFER_SERVER_SEP0024 = "https://${host}/sep24"`,
+    { status: 200 },
+  );
+  await assert.rejects(() => discoverAnchor(host, fixture(Networks.PUBLIC)), /does not advertise Stellar Testnet/);
+  await assert.rejects(() => discoverAnchor(host, fixture(Networks.TESTNET, "other.example")), /unexpected endpoint/);
+  assert.equal((await discoverAnchor(host, fixture(Networks.TESTNET))).homeDomain, host);
 });

@@ -18,6 +18,7 @@ import {
 } from "./invoices.ts";
 import { ROOT_DIR } from "./config.ts";
 import { loadProofs, proofsPath } from "./proofs.ts";
+import { parseAnchorChoice } from "./cashoutProvider.ts";
 import { publicCashout, refreshCashout, refreshOpenCashouts, startCashout } from "./cashout.ts";
 import { handleMockAnchor, pollMockAnchor } from "./mockAnchor.ts";
 import { loadStore } from "./store.ts";
@@ -80,7 +81,7 @@ app.get("/api/cashouts", async (_req, res) => {
 
 app.post("/api/cashouts", async (req, res) => {
   try {
-    const anchor = req.body?.anchor === "testanchor" ? "testanchor" : "mock";
+    const anchor = parseAnchorChoice(req.body?.anchor);
     const record = await startCashout({ anchor, amount: String(req.body?.amount ?? "") });
     res.status(201).json({ cashout: publicCashout(record) });
   } catch (error) {

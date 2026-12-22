@@ -120,6 +120,7 @@ export type CashoutRecord = {
   paymentPlan?: { xdr: string; sep7Tx: string; amount: string; destination: string; memo: string; memoType: string } | null;
   // Office-hour check: the stellar_transaction_id's payment carries the anchor memo.
   memoCheck?: { ok: boolean; problems: string[]; checkedAt: string } | null;
+  settlementVerifiedAt?: string;
   token: string;
   createdAt: string;
   updatedAt: string;
