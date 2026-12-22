@@ -1,0 +1,31 @@
+{
+  "verifiedAt": "2026-12-22T23:20:22.340371+00:00",
+  "runtimeCommit": "b2953eed4678ab732bbf943986f802c537bac294",
+  "verification": "independent read-only HTTPS query from separate process; root, transaction and operations endpoints; compares the exact approved hash and observed payment fields; no submission",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "sources": [
+    "https://horizon-testnet.stellar.org/transactions/3153bf450fd26503b66da7c430b01e4f1fc493bf49ff23ecc943d47dd53c1fd7",
+    "https://horizon-testnet.stellar.org/transactions/3153bf450fd26503b66da7c430b01e4f1fc493bf49ff23ecc943d47dd53c1fd7/operations"
+  ],
+  "transaction": {
+    "hash": "3153bf450fd26503b66da7c430b01e4f1fc493bf49ff23ecc943d47dd53c1fd7",
+    "successful": true,
+    "ledger": 6391586,
+    "created_at": "2026-12-22T23:19:47Z",
+    "source_account": "GCFHF2PVTOMKVFKS2JG2UVKBUEEW7YT2YHWWDB4ADROQZ6EXHGXFJK23",
+    "memo_type": "text",
+    "memo": "MOCKWD-CE88DD54B8",
+    "operation_count": 1
+  },
+  "payment": {
+    "id": "27451652839591937",
+    "type": "payment",
+    "from": "GCFHF2PVTOMKVFKS2JG2UVKBUEEW7YT2YHWWDB4ADROQZ6EXHGXFJK23",
+    "to": "GDP26JGKZBBX42QK7H3MQJCNXOUMC2T33V5PYFVUJ66O5FX3J24DTGQ2",
+    "asset_code": "USDC",
+    "asset_issuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+    "amount": "2.0000000",
+    "transaction_hash": "3153bf450fd26503b66da7c430b01e4f1fc493bf49ff23ecc943d47dd53c1fd7"
+  },
+  "settlementEvidence": "Blockchain payment only. Mobile money payout was separately simulated in the app; Horizon cannot verify it."
+}
