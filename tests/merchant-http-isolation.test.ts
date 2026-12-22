@@ -20,8 +20,13 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
   const dir=await mkdtemp(path.join(tmpdir(),"stallpay-http-auth-"));
   const port=await takePort(), base=`http://127.0.0.1:${port}`;
   process.env.STALLPAY_DATA_DIR=dir;process.env.STALLPAY_MASTER_KEY=randomBytes(32).toString("base64");
+  process.env.STALLPAY_AUDIT_KEY=randomBytes(32).toString("base64");
   process.env.PORT=String(port);process.env.PUBLIC_URL=base;process.env.POLL_MS="2147483647";
-  const {provisionMerchant}=await import("../src/merchantAuth.ts");
+  const {provisionMerchant,provisionStaff,configureStaff,enrollPrincipalMfa}=await import("../src/merchantAuth.ts");
+  const {totpCode}=await import("../src/mfa.ts");
+  const mfa=new Map<string,{secret:string,next:number}>();
+  const enroll=(email:string)=>mfa.set(email,{secret:enrollPrincipalMfa({email}).secret,next:-1});
+  const otp=(email:string)=>{const m=mfa.get(email)!;return totpCode(m.secret,Date.now()+30_000*m.next++);};
   const {runWithMerchant}=await import("../src/merchantContext.ts");
   const {loadStore,updateStore}=await import("../src/store.ts");
   const {refreshCashout}=await import("../src/cashout.ts");
@@ -35,6 +40,11 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
   const ka=keys(),kb=keys(), password="only-isolated-"+randomBytes(12).toString("hex");
   const a=await provisionMerchant({email:"merchant-a@example.invalid",password,keys:ka});
   const b=await provisionMerchant({email:"merchant-b@example.invalid",password,keys:kb});
+  enroll(a.email);enroll(b.email);
+  const viewer=await provisionStaff({merchantId:a.id,email:"viewer-a@example.invalid",password,role:"viewer"});
+  const clerk=await provisionStaff({merchantId:a.id,email:"clerk-a@example.invalid",password,role:"clerk"});
+  const approver=await provisionStaff({merchantId:a.id,email:"approver-a@example.invalid",password,role:"approver"});
+  enroll(viewer.email);enroll(clerk.email);enroll(approver.email);
   const contexts={a:{id:a.id,...ka,origin:base},b:{id:b.id,...kb,origin:base}};
   assert.notEqual(a.merchantPublicKey,b.merchantPublicKey);
   // An existing unscoped SQLite ledger cannot be silently attached to a new
@@ -45,6 +55,7 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
   const local=readDomain("store","local-demo");
   writeDomain("store",local.version,{},[],"local-demo"); // disposable fixture only
   const enrolled=await provisionMerchant({email:"legacy@example.invalid",password,legacy:true,keys:legacyKeys});
+  enroll(enrolled.email);
   assert.equal(enrolled.id,"local-demo");
   assert.throws(()=>readDomain("store","local-demo"),/authenticated context/);
   assert.throws(()=>writeDomain("store",local.version+1,{},[],"local-demo"),/authenticated context/);
@@ -53,7 +64,7 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
   // any external host. Fixture ledger results are injected in this test only.
   const guard=path.join(dir,"loopback.cjs");
   await writeFile(guard,`const net=require('node:net'),dns=require('node:dns');const ok=h=>['127.0.0.1','::1','localhost'].includes(h);const c=net.Socket.prototype.connect;net.Socket.prototype.connect=function(...args){const a=Array.isArray(args[0])?args[0]:args,o=a[0],h=typeof o==='object'&&o?(o.host||o.hostname||(o.path?'':'localhost')):typeof o==='number'?(typeof a[1]==='string'?a[1]:'localhost'):'';if(!ok(h))throw Error('external socket disabled in test');return c.apply(this,args)};const l=dns.lookup;dns.lookup=function(h,...a){if(!ok(h))throw Error('external DNS disabled in test');return l.call(this,h,...a)};`);
-  const env={PATH:process.env.PATH,HOME:dir,STALLPAY_DATA_DIR:dir,STALLPAY_MASTER_KEY:process.env.STALLPAY_MASTER_KEY,PORT:String(port),PUBLIC_URL:base,POLL_MS:"2147483647",NODE_OPTIONS:`--require=${guard}`};
+  const env={PATH:process.env.PATH,HOME:dir,STALLPAY_DATA_DIR:dir,STALLPAY_MASTER_KEY:process.env.STALLPAY_MASTER_KEY,STALLPAY_AUDIT_KEY:process.env.STALLPAY_AUDIT_KEY,PORT:String(port),PUBLIC_URL:base,POLL_MS:"2147483647",NODE_OPTIONS:`--require=${guard}`};
   const child=spawn(process.execPath,["--import","tsx","src/index.ts"],{cwd,env,stdio:["ignore","pipe","pipe"]});
   let appOutput=""; child.stdout.on("data",v=>appOutput+=String(v)); child.stderr.on("data",v=>appOutput+=String(v));
   type Session={cookie:string;csrf:string;merchantId:string};
@@ -64,7 +75,7 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
       if(i===79)throw Error("App health unavailable");await pause(125);
     }
     async function login(email:string):Promise<Session>{
-      const r=await fetch(base+"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",origin:base},body:JSON.stringify({email,password})});
+      const r=await fetch(base+"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",origin:base},body:JSON.stringify({email,password,otp:otp(email)})});
       assert.equal(r.status,200);
       const set=r.headers.get("set-cookie")??"";assert.match(set,/HttpOnly/i);assert.match(set,/SameSite=Strict/i);assert.match(set,/Path=\//i);
       const j=await r.json();return {cookie:set.split(";")[0],csrf:j.csrfToken,merchantId:j.merchantId};
@@ -75,18 +86,26 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
     for(const u of ["/api/invoices","/api/cashouts","/api/cashouts/unknown/approve","/api/agent/proposals/unknown/approve","/api/demo-pay","/api/fee-bump"])
       assert.equal((await call(undefined,u,"POST")).status,401,u);
     const sa=await login("merchant-a@example.invalid"),sb=await login("merchant-b@example.invalid");
+    const sv=await login(viewer.email),sc=await login(clerk.email),sr=await login(approver.email);
+    assert.equal(sv.merchantId,a.id);assert.equal(sc.merchantId,a.id);assert.equal(sr.merchantId,a.id);
     assert.equal(sa.merchantId,a.id);assert.equal(sb.merchantId,b.id);
     const noCsrf=await call(sa,"/api/invoices","POST",{items:[{productId:"mango",quantity:1}]},{"x-csrf-token":""});assert.equal(noCsrf.status,403);
     assert.equal((await call(sa,"/api/invoices","POST",{items:[{productId:"mango",quantity:1}]},{"x-csrf-token":sb.csrf})).status,403);
     assert.equal((await call(sa,"/api/invoices","POST",{items:[{productId:"mango",quantity:1}]},{origin:"https://untrusted.invalid"})).status,403);
     const invA=await call(sa,"/api/invoices","POST",{items:[{productId:"mango",quantity:1}],note:"merchant-A-only"});
     assert.equal(invA.status,201);const invoice=(await invA.json()).invoice;
+    const viewerInvoice=await call(sv,`/api/invoices/${invoice.id}`);assert.equal(viewerInvoice.status,200);
+    assert.equal(viewerInvoice.headers.get("X-StallPay-Principal"),viewer.id);
+    assert.equal((await call(sv,"/api/invoices","POST",{items:[{productId:"mango",quantity:1}]})).status,403);
+    assert.equal((await call(sv,"/api/staff")).status,403);
+    const staff=(await (await call(sa,"/api/staff")).json()).staff;
+    assert.equal(staff.length,4);assert.ok(staff.some((x:{id:string})=>x.id===viewer.id));assert.ok(!staff.some((x:{id:string})=>x.id===b.id));
     assert.equal((await call(sb,`/api/invoices/${invoice.id}`,"GET",undefined,{"x-merchant-id":a.id})).status,404);
     assert.equal((await call(sb,`/api/invoices/${invoice.memo}`)).status,404);
     const invB=await call(sb,"/api/invoices","POST",{items:[{productId:"pineapple",quantity:1}],note:"merchant-B-only",merchantId:a.id});
     assert.equal(invB.status,201);assert.notEqual((await invB.json()).invoice.id,invoice.id);
     const key="isolated-merchant-key-0001", post=(s:Session)=>call(s,"/api/cashouts","POST",{anchor:"mock",amount:"2"},{"Idempotency-Key":key});
-    const responses=await Promise.all([post(sa),post(sb)]);
+    const responses=await Promise.all([post(sc),post(sb)]);
     assert.deepEqual(responses.map(r=>r.status),[201,201]);
     const [ca,cb]=await Promise.all(responses.map(r=>r.json().then(j=>j.cashout)));
     assert.notEqual(ca.id,cb.id);assert.notEqual(ca.anchorTxId,cb.anchorTxId);
@@ -94,11 +113,15 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
     assert.equal(ca.token,undefined);assert.equal((await (await post(sa)).json()).cashout.id,ca.id);
     const bList=await (await call(sb,"/api/cashouts")).json();assert.deepEqual(bList.cashouts.map((r:{id:string})=>r.id),[cb.id]);
     const aForm=new URL(ca.interactiveUrl);assert.equal(aForm.origin,base);
+    const viewerList=(await (await call(sv,"/api/cashouts")).json()).cashouts;
+    assert.equal(viewerList[0].id,ca.id);assert.equal(viewerList[0].interactiveUrl,"");
+    assert.equal((await call(sv,aForm.pathname+aForm.search)).status,403);
+    assert.equal((await call(sr,aForm.pathname+aForm.search)).status,403);
     assert.equal((await call(sb,aForm.pathname+aForm.search)).status,404);
     assert.equal((await call(sa,aForm.pathname+aForm.search)).status,200);
     const form={id:ca.anchorTxId,amount:"2",momoNetwork:"MTN MoMo",momoNumber:"0240000000"};
     assert.ok((await call(sb,"/mock-anchor/sep24/webapp/submit","POST",form)).status>=400);
-    assert.equal((await call(sa,"/mock-anchor/sep24/webapp/submit","POST",form)).status,200);
+    assert.equal((await call(sc,"/mock-anchor/sep24/webapp/submit","POST",form)).status,200);
     await runWithMerchant(contexts.a,()=>refreshCashout(ca.id,{sequence:async()=>"12"}));
     const aList=await (await call(sa,"/api/cashouts")).json();
     const reviewed=aList.cashouts.find((r:{id:string})=>r.id===ca.id);const revision=reviewed.approval.revision;
@@ -106,11 +129,20 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
     assert.ok((await call(sb,`/api/cashouts/${ca.id}/approve`,"POST",{revision,merchantId:a.id})).status>=400);
     assert.ok((await call(sb,`/api/cashouts/${ca.id}/refresh`,"POST")).status>=400);
     assert.ok((await call(sa,`/api/cashouts/${ca.id}/approve`,"POST",{revision:"a".repeat(64)})).status>=400);
-    const both=await Promise.all([call(sa,`/api/cashouts/${ca.id}/approve`,"POST",{revision}),call(sa,`/api/cashouts/${ca.id}/approve`,"POST",{revision})]);
+    assert.equal((await call(sc,`/api/cashouts/${ca.id}/approve`,"POST",{revision})).status,403);
+    const both=await Promise.all([call(sr,`/api/cashouts/${ca.id}/approve`,"POST",{revision}),call(sr,`/api/cashouts/${ca.id}/approve`,"POST",{revision})]);
     assert.equal(both.filter(r=>r.ok).length,1);
     const storeA=await runWithMerchant(contexts.a,loadStore);
     const op=storeA.financialOperations!.find(o=>o.resourceId===ca.id)!;
     assert.equal(op.authorization?.merchantId,a.id);assert.equal(op.authorization?.actor,"authenticated-merchant");assert.ok(op.authorization?.sessionId);
+    assert.equal(op.authorization?.principalId,approver.id);assert.equal(op.authorization?.principalRole,"approver");assert.ok(op.authorization?.mfaAt);
+    const releasedForClerk=(await (await call(sc,"/api/cashouts")).json()).cashouts[0];
+    const releasedForApprover=(await (await call(sr,"/api/cashouts")).json()).cashouts[0];
+    assert.equal(releasedForClerk.paymentPlan.xdr,null);assert.ok(releasedForApprover.paymentPlan.xdr);
+    configureStaff({email:clerk.email,role:"viewer"});
+    assert.equal((await call(sc,"/api/auth/session")).status,401);
+    const changed=await login(clerk.email);
+    assert.equal((await call(changed,"/api/invoices","POST",{items:[{productId:"mango",quantity:1}]})).status,403);
     const terms=op.terms!;
     await runWithMerchant(contexts.a,async()=>{
       const mock=await loadMockAnchor();assert.ok(receivePayment(mock,{hash:terms.hash,memo:terms.memo,asset:assetKey("USDC"),amount:terms.amount,from:terms.source}));
@@ -134,10 +166,12 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
     const rf=(await runWithMerchant(contexts.a,loadStore)).financialOperations!.find(o=>o.id===oid)!;
     assert.ok((await call(sb,`/api/agent/proposals/${rid}/approve`,"POST",{revision:rf.terms!.revision})).status>=400);
     assert.ok((await call(sb,`/api/agent/proposals/${rid}/reject`,"POST",{reason:"cross tenant"})).status>=400);
-    const appr=await call(sa,`/api/agent/proposals/${rid}/approve`,"POST",{revision:rf.terms!.revision});
+    assert.equal((await call(sv,`/api/agent/proposals/${rid}/approve`,"POST",{revision:rf.terms!.revision})).status,403);
+    const appr=await call(sr,`/api/agent/proposals/${rid}/approve`,"POST",{revision:rf.terms!.revision});
     assert.equal(appr.status,200,await appr.clone().text());assert.equal((await appr.json()).proposal.status,"approved");
     const refundOp=(await runWithMerchant(contexts.a,loadStore)).financialOperations!.find(o=>o.id===oid)!;
-    assert.equal(refundOp.authorization?.merchantId,a.id);
+    assert.equal(refundOp.authorization?.merchantId,a.id);assert.equal(refundOp.authorization?.principalId,approver.id);
+    const viewerDashboard=await (await call(sv,"/api/dashboard")).json();assert.ok(!JSON.stringify(viewerDashboard).includes((await runWithMerchant(contexts.a,loadStore)).proposals.find(p=>p.id===rid)!.refund!.xdr!));
     const dashboardB=await (await call(sb,"/api/dashboard")).json();assert.ok(!JSON.stringify(dashboardB).includes("merchant-A-only"));assert.ok(!JSON.stringify(dashboardB).includes(rid));
     assert.ok(!(await runWithMerchant(contexts.b,loadStore)).financialOperations!.some(o=>o.id===oid));
     // Wrong and missing identities get identical login errors; repeated abuse is throttled.

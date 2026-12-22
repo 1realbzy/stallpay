@@ -1,4 +1,4 @@
-import { initializeMerchantAuth, listMerchantContexts, login, logout, requireMerchant, sessionInfo, type AuthIdentity } from "./merchantAuth.ts";
+import { initializeMerchantAuth, listMerchantContexts, login, logout, requireMerchant, sessionInfo, staffList, type AuthIdentity } from "./merchantAuth.ts";
 import { runWithMerchant } from "./merchantContext.ts";
 import { assertRecoveryCleared } from "./database.ts";
 import express from "express";
@@ -48,6 +48,7 @@ app.post("/api/auth/login", async (req,res)=>{ await login(req,res); });
 app.use(requireMerchant);
 app.get("/api/auth/session",(_req,res)=>sessionInfo(res));
 app.post("/api/auth/logout",(_req,res)=>logout(res));
+app.get("/api/staff",(_req,res)=>staffList(res));
 
 app.get("/api/dashboard", async (_req, res) => {
   try {

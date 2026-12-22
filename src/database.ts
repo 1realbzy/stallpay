@@ -1,3 +1,4 @@
+import { isFreshMfa, storedPermissions } from "./rbac.ts";
 import { DatabaseSync, backup } from "node:sqlite";
 import { mkdirSync, openSync, closeSync, chmodSync, existsSync, lstatSync, copyFileSync, constants, unlinkSync, linkSync, fsyncSync } from "node:fs";
 import path from "node:path";
@@ -156,7 +157,7 @@ export function migrationWalletInTransaction(db:DatabaseSync,merchant:string):st
   return null;
 }
 
-type ApprovalFields={id?:string;merchantId?:string;actor?:string;sessionId?:string};
+type ApprovalFields={id?:string;merchantId?:string;actor?:string;sessionId?:string;principalId?:string;principalRole?:string;mfaAt?:number};
 function approvalOf(value:unknown):ApprovalFields|undefined {
   return (value as {authorization?:ApprovalFields}|null)?.authorization;
 }
@@ -170,18 +171,19 @@ function enforceNewApprovals(db:DatabaseSync,merchant:string,entries:Entry[]):vo
   for(const [id,approval] of current) {
     if(!approval || prior.get(id))continue;
     if(approval.actor==="authenticated-merchant") {
-      if(approval.merchantId!==merchant || !approval.sessionId || !tableExists(db,"merchant_sessions") || !tableExists(db,"merchant_accounts"))
-        throw new Error("Transaction approval requires an authenticated merchant session.");
-      const session=db.prepare(`SELECT s.created_at,s.last_seen FROM merchant_sessions s JOIN merchant_accounts a ON a.id=s.merchant_id
-        WHERE s.id=? AND s.merchant_id=? AND s.revoked_at IS NULL AND a.disabled=0`).get(approval.sessionId,merchant) as {created_at:number;last_seen:number}|undefined;
+      if(approval.merchantId!==merchant || !approval.sessionId || !approval.principalId || !approval.principalRole || !tableExists(db,"merchant_sessions") || !tableExists(db,"merchant_accounts") || !tableExists(db,"merchant_principals"))
+        throw new Error("Transaction approval requires an authenticated merchant session with a permitted principal and MFA.");
+      const session=db.prepare("SELECT s.created_at,s.last_seen,s.mfa_at,p.role,p.permissions FROM merchant_sessions s JOIN merchant_accounts a ON a.id=s.merchant_id JOIN merchant_principals p ON p.id=s.principal_id AND p.merchant_id=s.merchant_id WHERE s.id=? AND s.merchant_id=? AND s.principal_id=? AND s.revoked_at IS NULL AND a.disabled=0 AND p.disabled=0 AND p.totp_secret IS NOT NULL").get(approval.sessionId,merchant,approval.principalId) as {created_at:number;last_seen:number;mfa_at:number|null;role:string;permissions:string}|undefined;
       const now=Date.now();
       if(!session || now-session.created_at>=8*60*60*1000 || now-session.last_seen>=30*60*1000 || session.created_at>now || session.last_seen>now)
         throw new Error("Transaction approval session expired or revoked before commit.");
+      if(session.role!==approval.principalRole || !storedPermissions(session.role,session.permissions).includes("financial.approve") || !isFreshMfa(session.mfa_at,now) || session.mfa_at!==approval.mfaAt)
+        throw new Error("Transaction approval permission or fresh MFA is unavailable before commit.");
     } else {
       // Existing disposable CLI demos do not have sessions. They can only use
       // the reserved legacy tenant when no merchant account owns that identity.
       const registered=tableExists(db,"merchant_accounts") && !!db.prepare("SELECT 1 FROM merchant_accounts WHERE id=?").get(merchant);
-      if(merchant!=="local-demo" || registered || approval.actor!=="local-cli" || approval.merchantId!==merchant || approval.sessionId)
+      if(merchant!=="local-demo" || registered || approval.actor!=="local-cli" || approval.merchantId!==merchant || approval.sessionId || approval.principalId || approval.mfaAt)
         throw new Error("Transaction approval requires an authenticated merchant session.");
     }
   }

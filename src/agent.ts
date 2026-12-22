@@ -1,4 +1,4 @@
-import { authorizationBound } from "./financial.ts";
+import { authorizationBound, authorizationReleasable } from "./financial.ts";
 import { randomUUID } from "node:crypto";
 import { assetLabel, assetKey } from "./assets.ts";
 import { compareXlm } from "./catalogue.ts";
@@ -325,7 +325,7 @@ function refundTerms(proposal: AgentProposal, source: string) {
 function publicProposal(proposal: AgentProposal, operations: import("./financial.ts").FinancialOperation[] = []): AgentProposal {
   if (!proposal.refund) return proposal;
   const op = operations.find((o) => o.id === proposal.operationId);
-  const released = authorizationBound(op) && proposal.status === "approved" && op?.state === "released" && !!op.authorization &&
+  const released = authorizationReleasable(op) && proposal.status === "approved" && op?.state === "released" && !!op.authorization &&
     op.terms?.revision === op.authorization.revision && Date.now() < Date.parse(op.authorization.expiresAt);
   return { ...proposal, authorizationUnverified: ["approved","completed"].includes(proposal.status) && !authorizationBound(op), refund: { ...proposal.refund, xdr: released ? proposal.refund.xdr : null,
     sep7Tx: released ? proposal.refund.sep7Tx : null, sep7Pay: null } };

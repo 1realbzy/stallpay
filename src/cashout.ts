@@ -1,6 +1,6 @@
 import { sealProviderSecret, openProviderSecret } from "./merchantAuth.ts";
 import { merchantContext } from "./merchantContext.ts";
-import { authorizationBound } from "./financial.ts";
+import { authorizationBound, authorizationReleasable } from "./financial.ts";
 import { randomUUID } from "node:crypto";
 import { Horizon } from "@stellar/stellar-sdk";
 import { assetKey, assetLabel } from "./assets.ts";
@@ -364,10 +364,10 @@ export async function refreshOpenCashouts(): Promise<number> {
 export function publicCashout(record: CashoutRecord, operations: import("./financial.ts").FinancialOperation[] = []) {
   const { token: _token, transaction, approvedQuote, paymentPlan, ...rest } = record;
   const op = operations.find((o) => o.id === record.operationId);
-  const released = authorizationBound(op) && op?.state === "released" && !op.ledgerHash && !!op.authorization && !!op.terms && op.authorization.revision === op.terms.revision && record.status === "pending_user_transfer_start" && Date.now() < Date.parse(op.authorization.expiresAt);
+  const released = authorizationReleasable(op) && op?.state === "released" && !op.ledgerHash && !!op.authorization && !!op.terms && op.authorization.revision === op.terms.revision && record.status === "pending_user_transfer_start" && Date.now() < Date.parse(op.authorization.expiresAt);
   const status = (record.status === "completed" && !verifiedCompletion(record, op)) || (op?.authorization && !authorizationBound(op)) ? "unknown_settlement" : record.status;
   let interactiveUrl="";
-  if(status==="incomplete"){
+  if(status==="incomplete"&&(!merchantContext()||merchantContext()?.permissions?.includes("withdrawal.prepare"))){
     try {
       const plain=openProviderSecret(record.interactiveUrl,record.operationId??record.id,"interactive");
       if(safeInteractive({...record,interactiveUrl:plain})) {

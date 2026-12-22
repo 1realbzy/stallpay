@@ -1,4 +1,4 @@
-import { approvalIdentity, currentMerchantId, merchantContext } from "./merchantContext.ts";
+import { approvalIdentity, canApproveFinancial, currentMerchantId, merchantContext } from "./merchantContext.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { Networks, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { assetKey, type InvoiceAsset } from "./assets.ts";
@@ -25,7 +25,7 @@ export type FinancialOperation = {
   state: "starting" | "unknown" | "started" | "review" | "released" | "funded" | "completed" | "exception";
   resourceId?: string;
   terms?: TransactionTerms;
-  authorization?: { merchantId?:string; actor?: "authenticated-merchant" | "local-cli"; sessionId?:string; id: string; approvedAt: string; consumedAt: string; revision: string; expiresAt: string };
+  authorization?: { merchantId?:string; actor?: "authenticated-merchant" | "local-cli"; sessionId?:string; principalId?:string; principalRole?:import("./rbac.ts").StaffRole; mfaAt?:number; id: string; approvedAt: string; consumedAt: string; revision: string; expiresAt: string };
   ledgerHash?: string;
   ledgerOperationId?: string;
   payoutReference?: string;
@@ -72,6 +72,9 @@ export function release(op: FinancialOperation, terms: TransactionTerms, revisio
 }
 export function authorizationBound(op?:FinancialOperation):boolean {
   return !!op?.authorization && op.authorization.merchantId===currentMerchantId() && (merchantContext()?op.authorization.actor==="authenticated-merchant" && !!op.authorization.sessionId:op.authorization.actor==="local-cli" || op.authorization.actor==="authenticated-merchant");
+}
+export function authorizationReleasable(op?:FinancialOperation):boolean{
+  return authorizationBound(op) && (!merchantContext() || !!op?.authorization?.principalId && typeof op.authorization.mfaAt==="number" && canApproveFinancial());
 }
 export function approvedLedger(op: FinancialOperation, hash: string, closedAt: string): boolean {
   const ts = Date.parse(closedAt);

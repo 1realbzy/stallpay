@@ -12,7 +12,12 @@ import { Keypair } from "@stellar/stellar-sdk";
 const dir=await mkdtemp(path.join(tmpdir(),"stallpay-auth-"));
 process.env.STALLPAY_DATA_DIR=dir;
 process.env.STALLPAY_MASTER_KEY=randomBytes(32).toString("base64");
+process.env.STALLPAY_AUDIT_KEY=randomBytes(32).toString("base64");
 const auth=await import("../src/merchantAuth.ts");
+const {totpCode}=await import("../src/mfa.ts");
+const enrolled=new Map<string,{secret:string,next:number}>();
+function enroll(email:string){enrolled.set(email,{secret:auth.enrollPrincipalMfa({email}).secret,next:-1});}
+function otp(email:string){const m=enrolled.get(email)!;return totpCode(m.secret,Date.now()+30_000*m.next++);}
 const ctx=await import("../src/merchantContext.ts");
 const financial=await import("../src/financial.ts");
 const {localDemoSecurity,safeHttpError}=await import("../src/httpSecurity.ts");
@@ -43,7 +48,7 @@ function request(route:string,method="GET",body?:unknown,cookie?:string,csrf?:st
   return fetch(base+route,{method,headers:{...(body!==undefined?{"content-type":"application/json"}:{}),...(cookie?{cookie}:{}),...(csrf?{"x-csrf-token":csrf}:{}),...(origin?{origin}:{})},body:body===undefined?undefined:JSON.stringify(body)});
 }
 async function signIn(email:string,password=pass){
-  const res=await request("/api/auth/login","POST",{email,password});
+  const res=await request("/api/auth/login","POST",{email,password,otp:otp(email)});
   assert.equal(res.status,200);
   const cookie=res.headers.get("set-cookie")!;
   assert.match(cookie,/HttpOnly/);assert.match(cookie,/SameSite=Strict/);assert.match(cookie,/Path=\//);
@@ -54,6 +59,7 @@ async function signIn(email:string,password=pass){
 test("merchant login, tenant-bound approval, CSRF, revocation, idle expiry and rate limits",async()=>{
   const first=await auth.provisionMerchant({email:"first@example.test",password:pass});
   const second=await auth.provisionMerchant({email:"second@example.test",password:pass});
+  enroll(first.email);enroll(second.email);
   assert.notEqual(first.merchantPublicKey,second.merchantPublicKey);
   const bad=await request("/api/auth/login","POST",{email:first.email,password:"incorrect"});
   const unknown=await request("/api/auth/login","POST",{email:"unknown@example.test",password:"incorrect"});
@@ -107,7 +113,7 @@ test("system poll cannot release an authenticated transaction and cross-merchant
   const terms={source,recipient:target,amount:"1",asset:"XLM",memo:"x",memoType:"text",hash:"hash",expiresAt:new Date(Date.now()+60000).toISOString(),revision:"rev"};
   const op: import("../src/financial.ts").FinancialOperation={id:"op",kind:"refund",state:"review",terms,history:[]};
   assert.throws(()=>ctx.runWithMerchant(merchants[0],()=>financial.release(op,terms,"rev")),/authenticated merchant/);
-  ctx.runWithMerchant({...merchants[0],sessionId:"session-test"},()=>financial.release(op,terms,"rev",new Date(Date.now()-1000)));
+  ctx.runWithMerchant({...merchants[0],sessionId:"session-test",principalId:merchants[0].id,role:"owner",permissions:["financial.approve"],mfaAt:Date.now()},()=>financial.release(op,terms,"rev",new Date(Date.now()-1000)));
   assert.equal(ctx.runWithMerchant(merchants[0],()=>financial.approvedLedger(op,"hash",new Date().toISOString())),true);
   assert.equal(ctx.runWithMerchant(merchants[1],()=>financial.approvedLedger(op,"hash",new Date().toISOString())),false);
   const secret=ctx.runWithMerchant(merchants[0],()=>auth.sealProviderSecret("test-bearer-value","operation","token"));
@@ -122,6 +128,7 @@ test("system poll cannot release an authenticated transaction and cross-merchant
 
 test("operator disable and password reset revoke sessions; enable does not resurrect",async()=>{
   const first=await auth.provisionMerchant({email:"reset@example.test",password:pass});
+  enroll(first.email);
   const a=await signIn(first.email);
   await auth.administerMerchant(first.email,"disable");
   assert.equal((await request("/api/auth/session","GET",undefined,a.cookie)).status,401);
