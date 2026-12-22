@@ -42,7 +42,7 @@ The original design, risks and Build Week plan are in [SPEC.md](./SPEC.md).
 | Refunds | Unsigned payment XDR + SEP-7 `tx` link for the seller to sign; `RF-` memo closes the refund | `src/refunds.ts`, `src/agent.ts` |
 | Cash-out | [SEP-10](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md) auth, [SEP-24](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0024.md) interactive withdraw, SEP-1 `stellar.toml` discovery; MOCK anchor plus SDF's test anchor | `src/sep24.ts`, `src/mockAnchor.ts`, `src/cashout.ts` |
 
-Everything runs on Stellar **Testnet** with `@stellar/stellar-sdk` v14. There are no Soroban contracts in this project.
+Everything runs on Stellar **Testnet** with `@stellar/stellar-sdk` v16. There are no Soroban contracts in this project.
 
 ## Testnet evidence
 
@@ -92,7 +92,7 @@ Every action waits in a pending-approval queue. Approval is required for message
 
 ## Requirements
 
-- Node 20 or later
+- Node 22 or later
 - Network access to Stellar Testnet and Friendbot
 
 ## Run it

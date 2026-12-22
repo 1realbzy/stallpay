@@ -6,7 +6,7 @@ import {
   StrKey,
   Transaction,
   TransactionBuilder,
-  type Account,
+  type TransactionSource,
 } from "@stellar/stellar-sdk";
 import { assetKey, stellarAsset } from "./assets.ts";
 import { parseMuxedAddress } from "./muxed.ts";
@@ -25,7 +25,7 @@ export const MIN_BASE_FEE = 100;
 // Needs two signatures: the sponsor (tx + begin/create ops) and the seller
 // (changeTrust + endSponsoring ops are sourced from the seller).
 export function buildSponsoredSellerTx(options: {
-  sponsor: Account;
+  sponsor: TransactionSource;
   sellerPublicKey: string;
   withUsdcTrustline?: boolean;
   networkPassphrase?: string;
