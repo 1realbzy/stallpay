@@ -3,20 +3,29 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>StallPay — Tropi Twist exception ledger</title>
+    <title>StallPay | Merchant workspace</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <section id="auth-panel" class="card">
-      <h1>Merchant sign in</h1><p>Stellar Testnet only. Use an operator-provisioned account.</p>
+    <section id="auth-panel" class="card auth-card">
+      <p class="eyebrow">StallPay · Stellar Testnet</p>
+      <h1>Merchant sign in</h1>
+      <p>Use the account and authenticator set up by your pilot operator. Use sample orders and test funds only.</p>
       <form id="login-form">
         <label for="auth-email">Email</label><input id="auth-email" type="email" autocomplete="username" required />
         <label for="auth-password">Password</label><input id="auth-password" type="password" autocomplete="current-password" required />
+        <label for="auth-otp">Authenticator code</label>
+        <input id="auth-otp" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required aria-describedby="otp-help" />
+        <small id="otp-help">Enter the current six-digit code.</small>
         <button type="submit">Sign in</button>
-      </form><p role="status" id="auth-error"></p>
+      </form><p class="status" role="status" id="auth-error"></p>
+      <details>
+        <summary>Need an account or lost your authenticator?</summary>
+        <p>Contact your pilot operator to enroll or recover access. Don't share your password, authenticator code, or setup secret in chat.</p>
+      </details>
     </section>
     <div id="merchant-app" hidden>
-    <div class="row"><span id="signed-in-merchant"></span><button type="button" id="logout-btn">Sign out</button></div>
+    <div class="row spread"><span id="signed-in-merchant"></span><button type="button" class="secondary" id="logout-btn">Sign out</button></div>
     <header class="top">
       <div>
         <p class="eyebrow">Herbert Bempong · Accra · Stellar Testnet</p>
@@ -34,7 +43,24 @@
       </div>
     </header>
 
-    <section class="merchant" id="merchant-panel">
+    <nav class="jump-links" aria-label="Merchant workspace">
+      <a href="#new-order-card" data-permission="invoice.write">New invoice</a>
+      <a href="#ledger">Payments</a>
+      <a href="#approval-card">Reviews and refunds</a>
+      <a href="#cashout-card">Withdrawals</a>
+    </nav>
+    <details class="card pilot-guide" open>
+      <summary>Getting started</summary>
+      <ol>
+        <li>Create a sample invoice. Review the items and GHS total before copying the payment request.</li>
+        <li>Sync Testnet payments and check the ledger for exact, short, extra or unmatched payments.</li>
+        <li>Review any refund or withdrawal. Approval prepares the exact wallet transaction; it does not send money.</li>
+      </ol>
+      <p class="muted">Use Testnet accounts and synthetic order details only. Mobile money payout is simulated.</p>
+    </details>
+    <p id="workspace-status" class="status" role="status"></p>
+
+    <section class="merchant" id="merchant-panel" data-permission="ledger.read">
       <div>
         <span class="label">Merchant account</span>
         <p class="mono" id="merchant-key">Loading…</p>
@@ -46,7 +72,28 @@
       <div class="counts" id="summary-counts"></div>
     </section>
 
-    <section class="card ledger" id="ledger">
+    <main class="grid">
+      <section class="card" id="new-order-card" data-permission="invoice.write">
+        <h2>New invoice</h2>
+        <label for="order-text">WhatsApp message</label>
+        <textarea id="order-text" rows="6" placeholder="Paste a synthetic WhatsApp order"></textarea>
+        <div class="row">
+          <button type="button" class="secondary" id="sample-btn">Use sample order</button>
+          <button type="button" id="review-btn">Review order</button>
+        </div>
+        <p class="status" id="order-status" role="status"></p>
+        <div id="preview" hidden></div>
+      </section>
+
+      <section class="card" id="invoice-card" data-permission="ledger.read">
+        <h2>Payment request</h2>
+        <p class="muted" id="invoice-empty">Confirm an order to create the invoice, memo, QR code and WhatsApp reply.</p>
+        <p class="status" id="invoice-status" role="status"></p>
+        <div id="invoice-detail" hidden></div>
+      </section>
+    </main>
+
+    <section class="card ledger" id="ledger" data-permission="ledger.read">
       <div class="row spread">
         <div>
           <h2>Exception ledger</h2>
@@ -56,7 +103,7 @@
           </p>
         </div>
         <div class="row">
-          <button type="button" class="secondary" id="sync-btn">Sync Horizon and run agent</button>
+          <button type="button" class="secondary" id="sync-btn" data-permission="reconcile.run">Sync Testnet payments</button>
         </div>
       </div>
 
@@ -156,7 +203,7 @@
     </section>
 
     <div class="grid">
-      <section class="card" id="approval-card">
+      <section class="card" id="approval-card" data-permission="ledger.read">
         <h2>Pending approval</h2>
         <p class="muted">The agent queues work here. Approve or reject each proposal. Messages are only drafts to copy. Refunds stay unsigned.</p>
         <div id="approval-list">
@@ -164,7 +211,7 @@
         </div>
       </section>
 
-      <section class="card" id="policy-card">
+      <section class="card" id="policy-card" data-permission="agent.manage">
         <h2>Agent policy</h2>
         <form id="policy-form">
           <label for="chase-delay">Re-chase delay</label>
@@ -193,7 +240,7 @@
       </section>
     </div>
 
-    <section class="card" id="activity-card">
+    <section class="card" id="activity-card" data-permission="ledger.read">
       <div class="row spread">
         <div>
           <h2>Agent activity</h2>
@@ -220,40 +267,35 @@
     <section class="card" id="cashout-card">
       <div class="row spread">
         <div>
-          <h2>Cash-out to mobile money <span class="pill warn">MOCK anchor</span></h2>
+          <h2>Withdrawals <span class="pill warn">Testnet only</span></h2>
           <p class="muted">
-            SEP-24 withdrawal: StallPay signs in to the anchor with SEP-10, the seller fills the
-            anchor's form, then sends USDC to the anchor's account with the anchor's memo.
-            The default anchor is a <strong>MOCK</strong> run by StallPay itself: the USDC payment is a
-            real testnet payment, but the mobile money payout is simulated and no real money moves.
-            StallPay prepares the payment unsigned; the seller signs it. Cash-out is completed only after both Stellar payment and provider settlement are verified.
+            Complete the anchor form, review the exact payment, then sign it in a Testnet wallet.
+            The mock anchor settles mobile money in simulation only. A withdrawal is not complete until the payment and settlement are verified.
           </p>
         </div>
       </div>
-      <form id="cashout-form" class="row">
+      <form id="cashout-form" class="row" data-permission="withdrawal.prepare">
         <label for="cashout-amount">USDC</label>
-        <input id="cashout-amount" type="number" min="1" max="20" step="0.01" value="2" />
+        <input id="cashout-amount" type="number" min="1" max="20" step="0.01" value="2" required />
+        <label for="cashout-anchor">Test anchor</label>
         <select id="cashout-anchor">
           <option value="mock" selected>MOCK anchor (MTN MoMo, Telecel, AT — simulated)</option>
           <option value="testanchor">testanchor.stellar.org (SDF test anchor, bank form)</option>
           <option value="seevcash" disabled>SeevCash (waiting for verified Testnet access)</option>
         </select>
-        <button type="submit">Start cash-out</button>
+        <button type="submit">Start Testnet withdrawal</button>
       </form>
-      <p class="status" id="cashout-status"></p>
+      <p class="status" id="cashout-status" role="status"></p>
       <div id="cashout-list"><p class="muted">No cash-outs yet.</p></div>
     </section>
 
-    <section class="card" id="proofs-card">
+    <section class="card" id="proofs-card" data-permission="ledger.read">
       <div class="row spread">
         <div>
           <h2>Payment proofs</h2>
           <p class="muted">
             Every payment StallPay has synced from Stellar Testnet, with its
-            transaction hash, ledger and explorer link. Saved in
-            <span class="mono">data/proofs.json</span> (also at
-            <a href="/api/proofs" target="_blank" rel="noreferrer">/api/proofs</a>)
-            because Horizon and RPC history does not last forever.
+            transaction hash, ledger and explorer link. <a href="/api/proofs" data-permission="ledger.read" target="_blank" rel="noreferrer">Export payment proofs</a>.
           </p>
         </div>
       </div>
@@ -278,30 +320,11 @@
       </div>
     </section>
 
-    <main class="grid">
-      <section class="card">
-        <h2>New order</h2>
-        <label for="order-text">WhatsApp message</label>
-        <textarea id="order-text" rows="6" placeholder="Paste the customer's message here"></textarea>
-        <div class="row">
-          <button type="button" class="secondary" id="sample-btn">Use sample order</button>
-          <button type="button" id="review-btn">Review order</button>
-        </div>
-        <p class="status" id="order-status"></p>
-        <div id="preview" hidden></div>
-      </section>
 
-      <section class="card" id="invoice-card">
-        <h2>Payment request</h2>
-        <p class="muted" id="invoice-empty">Confirm an order to create the invoice, memo, QR code and WhatsApp reply.</p>
-        <div id="invoice-detail" hidden></div>
-      </section>
-    </main>
 
     <footer>
       <p>
-        StallPay is a Stellar Buildathon 2026 prototype by Herbert Bempong.
-        It is not a live shop integration and it has no users yet.
+        StallPay is a Stellar Buildathon 2026 prototype by Herbert Bempong. No production shop is connected.
       </p>
     </footer>
     </div>

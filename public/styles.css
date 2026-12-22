@@ -160,3 +160,19 @@ select, #max-chases {
 
 /* Never expose the merchant UI before the server authenticates a session. */
 [hidden] { display: none !important; }
+
+:focus-visible { outline: 3px solid #266e75; outline-offset: 3px; }
+.auth-card { max-width: 34rem; margin: 5vh auto 0; }
+.auth-card form { display: grid; gap: .45rem; }
+.auth-card form label { margin: .4rem 0 0; }
+.auth-card input, #cashout-amount, #review-note {
+  min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 9px; font: inherit;
+}
+.auth-card button { margin-top: .6rem; justify-self: start; }
+.auth-card summary, .pilot-guide summary { cursor: pointer; font-weight: 700; }
+.jump-links { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.25rem; }
+.jump-links a { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: .45rem .75rem; }
+.pilot-guide > :last-child { margin-bottom: 0; }
+.card, .grid > *, #invoice-detail { min-width: 0; overflow-wrap: anywhere; }
+#cashout-form select { width: auto; max-width: 100%; }
+button, a { touch-action: manipulation; }

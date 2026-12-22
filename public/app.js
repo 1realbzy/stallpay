@@ -6,12 +6,53 @@ const orderStatus = document.getElementById("order-status");
 const preview = document.getElementById("preview");
 const invoiceDetail = document.getElementById("invoice-detail");
 const invoiceEmpty = document.getElementById("invoice-empty");
+const invoiceStatus = document.getElementById("invoice-status");
+const workspaceStatus = document.getElementById("workspace-status");
+const cashoutStatus = document.getElementById("cashout-status");
+const operationLocks = new Set();
+let permissions = new Set();
+
+function can(permission) { return permissions.has(permission); }
+
+async function runOnce(key, button, action) {
+  if (operationLocks.has(key)) return;
+  operationLocks.add(key);
+  if (button) button.disabled = true;
+  try { await action(); }
+  finally {
+    operationLocks.delete(key);
+    if (button?.isConnected) button.disabled = false;
+  }
+}
+
+function unreliable(error) {
+  return !error.status || error.status >= 500;
+}
+
+function settlementStatus(cashout) {
+  switch (cashout.status) {
+    case "incomplete": return "Anchor form required";
+    case "pending_user_transfer_start": return cashout.paymentPlan?.sep7Tx ? "Approved. Waiting for wallet payment" : "Exact transaction needs review";
+    case "pending_user_transfer_complete":
+    case "pending_stellar": return "Waiting for Testnet payment confirmation";
+    case "pending_external":
+    case "pending_anchor": return cashout.mock ? "Simulated payout pending" : "Anchor settlement pending";
+    case "unknown_settlement": return "Settlement not verified";
+    case "completed": return cashout.mock ? "Testnet payment recorded; simulated payout complete" : "Testnet withdrawal complete";
+    case "error":
+    case "expired": return "Stopped. Check status before taking action";
+    default: return String(cashout.status || "Not reported").replaceAll("_", " ");
+  }
+}
 
 let currentInvoiceId = null;
 let catalogue = [];
 let ghsPerXlm = 15;
 let ghsPerUsdc = 12;
 let draft = null;
+let invoiceBusy = false;
+let refreshGeneration = 0;
+let invoiceSnapshot = "";
 
 document.getElementById("sample-btn").addEventListener("click", () => {
   orderText.value = sampleOrder;
@@ -22,7 +63,7 @@ document.getElementById("sample-btn").addEventListener("click", () => {
 });
 
 document.getElementById("review-btn").addEventListener("click", reviewOrder);
-document.getElementById("sync-btn").addEventListener("click", () => refresh({ sync: true }));
+document.getElementById("sync-btn").addEventListener("click", event => runOnce("sync", event.currentTarget, () => refresh({ sync: true })));
 document.getElementById("policy-form").addEventListener("submit", savePolicy);
 document.getElementById("cashout-form").addEventListener("submit", startCashout);
 
@@ -31,6 +72,8 @@ async function startCashout(event) {
   event.preventDefault();
   if (cashoutBusy) return;
   cashoutBusy = true;
+  const submitButton = event.submitter;
+  if (submitButton) submitButton.disabled = true;
   const status = document.getElementById("cashout-status");
   status.textContent = "Signing in to the anchor (SEP-10) and starting the withdrawal…";
   try {
@@ -45,11 +88,11 @@ async function startCashout(event) {
       body: JSON.stringify({ amount, anchor }),
     });
     sessionStorage.removeItem("stallpay-cashout-request:"+activeMerchantId);
-    status.textContent = `${result.cashout.mock ? "MOCK anchor" : result.cashout.anchor}: withdrawal ${result.cashout.anchorTxId.slice(0, 8)}… started. Open the anchor form to continue.`;
+    status.textContent = `Withdrawal ${result.cashout.anchorTxId.slice(0, 8)}… created. Open the anchor form from the withdrawal below. Nothing was sent.`;
     await refresh();
   } catch (error) {
-    status.textContent = error.message;
-  } finally { cashoutBusy = false; }
+    status.textContent = unreliable(error) ? `${error.message} Check the withdrawal list first. If needed, retry the same amount and anchor to reuse the original request.` : error.message;
+  } finally { cashoutBusy = false; if (submitButton) submitButton.disabled = false; }
 }
 
 function renderCashouts(cashouts) {
@@ -67,38 +110,43 @@ function renderCashouts(cashouts) {
         .map((h) => `<li><span class="badge">${escapeHtml(h.status)}</span> ${new Date(h.at).toLocaleTimeString()}${h.stellarTxId ? ` · <a href="https://stellar.expert/explorer/testnet/tx/${escapeHtml(h.stellarTxId)}" target="_blank" rel="noreferrer">${shorten(h.stellarTxId)}</a>` : ""}</li>`)
         .join("");
       return `<div class="proposal cashout">
-        <h3>${c.mock ? `<span class="pill warn">MOCK</span> ` : ""}${escapeHtml(c.anchor)} · <span class="badge">${escapeHtml(c.status)}</span></h3>
+        <h3>${c.mock ? `<span class="pill warn">MOCK</span> ` : ""}${escapeHtml(c.anchor)} · <span class="badge">${escapeHtml(settlementStatus(c))}</span></h3>
         <p>${escapeHtml(t.amount_in || c.amountRequested)} USDC${t.amount_fee ? ` · fee ${escapeHtml(t.amount_fee)}` : ""}${t.amount_out ? ` · out ${escapeHtml(t.amount_out)} ${escapeHtml(String(t.amount_out_asset || "").replace("iso4217:", ""))}${c.mock ? " (mock rate)" : ""}` : ""}${t.momo_network ? ` · ${escapeHtml(t.momo_network)} ${escapeHtml(t.momo_number_masked || "")}${c.mock ? " (MOCK)" : ""}` : ""}</p>
         <p class="mono">Anchor tx ${escapeHtml(c.anchorTxId)}${t.withdraw_memo ? ` · memo ${escapeHtml(t.withdraw_memo)} (${escapeHtml(t.withdraw_memo_type || "text")})` : ""}</p>
-        ${c.status === "incomplete" ? `<p><a href="${escapeHtml(c.interactiveUrl)}" target="_blank" rel="noreferrer">Open the anchor form${c.mock ? " (MOCK)" : ""}</a></p>` : ""}
+        ${c.status === "incomplete" && can("withdrawal.prepare") ? `<p><a href="${escapeHtml(c.interactiveUrl)}" target="_blank" rel="noreferrer">Open the anchor form${c.mock ? " (simulated)" : ""}</a></p>` : ""}
         ${plan && c.status === "pending_user_transfer_start" ? `<p>Review ${escapeHtml(plan.amount)} USDC to <span class="mono">${escapeHtml(plan.destination)}</span> with memo <span class="mono">${escapeHtml(plan.memo)}</span>.</p>
           ${c.approval ? `<p>Expires ${escapeHtml(new Date(c.approval.expiresAt).toLocaleString())}</p>` : ""}
-          ${plan.sep7Tx ? `<p>Approved transaction for your wallet:</p><p class="sep7 mono">${escapeHtml(plan.sep7Tx)}</p>` : c.approval?.state === "review" ? `<button type="button" data-cashout-approve="${escapeHtml(c.id)}" data-revision="${escapeHtml(c.approval.revision)}">Approve exact transaction</button>` : ""}
+          ${plan.sep7Tx && can("financial.approve") ? `<p>Approved unsigned transaction. Compare it against the withdrawal above before signing in a Testnet wallet.</p><p class="sep7 mono">${escapeHtml(plan.sep7Tx)}</p><button type="button" class="secondary" data-copy-wallet="${escapeHtml(plan.sep7Tx)}">Copy Testnet wallet request</button>` : c.approval?.state === "review" ? can("financial.approve") ? `<button type="button" data-cashout-approve="${escapeHtml(c.id)}" data-revision="${escapeHtml(c.approval.revision)}">Approve exact withdrawal</button>` : `<p class="muted">Waiting for a merchant approver.</p>` : ""}
           ` : ""}
         ${c.memoCheck ? `<p>${c.memoCheck.ok ? "Ledger check: the payment matches the original plan." : `Memo check failed: ${escapeHtml(c.memoCheck.problems.join(" "))}`}</p>` : ""}
         ${c.status === "unknown_settlement" ? `<p class="muted">Settlement is not verified. Do not send another payment. Check status again.</p>` : ""}
         ${t.external_transaction_id ? `<p>Payout ref ${escapeHtml(t.external_transaction_id)}</p>` : ""}
         <ol class="history">${history}</ol>
-        <div class="row"><button type="button" class="secondary" data-cashout-refresh="${escapeHtml(c.id)}">Check status</button></div>
+        ${can("reconcile.run") ? `<div class="row"><button type="button" class="secondary" data-cashout-refresh="${escapeHtml(c.id)}">Check withdrawal status</button></div>` : ""}
       </div>`;
     })
     .join("");
-  list.querySelectorAll("button[data-cashout-approve]").forEach((button) =>
-    button.addEventListener("click", async () => {
-      button.disabled = true;
-      await api(`/api/cashouts/${button.dataset.cashoutApprove}/approve`, { method: "POST", body: JSON.stringify({ revision: button.dataset.revision }) }).catch((e) => {
-        document.getElementById("cashout-status").textContent = e.message;
-      });
+  list.querySelectorAll("[data-copy-wallet]").forEach((button) =>
+    button.addEventListener("click", () => copyText(button.dataset.copyWallet, "Testnet wallet request copied.", cashoutStatus)));
+  list.querySelectorAll("[data-cashout-approve]").forEach((button) =>
+    button.addEventListener("click", () => runOnce("cashout-approve", button, async () => {
+      cashoutStatus.textContent = "Reviewing the exact withdrawal…";
+      try {
+        await api(`/api/cashouts/${button.dataset.cashoutApprove}/approve`, { method: "POST", body: JSON.stringify({ revision: button.dataset.revision }) });
+        cashoutStatus.textContent = "Withdrawal approved. No payment was sent. Verify the exact request in your Testnet wallet before signing.";
+      } catch (error) {
+        cashoutStatus.textContent = `${error.message} Check the updated status before trying again.`;
+      }
       await refresh();
-    }));
-  list.querySelectorAll("button[data-cashout-refresh]").forEach((button) =>
-    button.addEventListener("click", async () => {
-      await api(`/api/cashouts/${button.getAttribute("data-cashout-refresh")}/refresh`, { method: "POST", body: "{}" }).catch((e) => {
-        document.getElementById("cashout-status").textContent = e.message;
-      });
-      await refresh();
-    }),
-  );
+    })));
+  list.querySelectorAll("[data-cashout-refresh]").forEach((button) =>
+    button.addEventListener("click", () => runOnce("cashout-refresh", button, async () => {
+      try {
+        await api(`/api/cashouts/${button.dataset.cashoutRefresh}/refresh`, { method: "POST", body: "{}" });
+        cashoutStatus.textContent = "Withdrawal status checked.";
+        await refresh();
+      } catch (error) { cashoutStatus.textContent = error.message; }
+    })));
 }
 
 async function reviewOrder() {
@@ -270,12 +318,15 @@ function reviewTotals() {
 }
 
 async function confirmInvoice() {
-  if (!draft) return;
+  if (!draft || invoiceBusy) return;
   const totals = reviewTotals();
   if (!totals.ok) {
     orderStatus.textContent = "Fix the items and quantities before you confirm.";
     return;
   }
+  invoiceBusy = true;
+  const button = document.getElementById("confirm-btn");
+  if (button) button.disabled = true;
   orderStatus.textContent = "Creating the invoice…";
   try {
     const response = await api("/api/invoices", {
@@ -289,6 +340,7 @@ async function confirmInvoice() {
       }),
     });
     currentInvoiceId = response.invoice.id;
+    invoiceStatus.textContent = "Invoice created. Review the Testnet payment request before sharing.";
     draft = null;
     preview.hidden = true;
     preview.innerHTML = "";
@@ -296,27 +348,37 @@ async function confirmInvoice() {
     renderInvoice(response);
     await refresh();
   } catch (error) {
-    orderStatus.textContent = error.message;
-  }
+    orderStatus.textContent = unreliable(error) ? `${error.message} Check the invoice ledger before creating the order again.` : error.message;
+  } finally { invoiceBusy = false; if (button?.isConnected) button.disabled = false; }
 }
 
 async function refresh(options = {}) {
+  const generation = ++refreshGeneration;
   try {
-    if (options.sync) await api("/api/sync", { method: "POST", body: "{}" });
+    if (options.sync) {
+      workspaceStatus.textContent = "Checking Stellar Testnet for payments…";
+      await api("/api/sync", { method: "POST", body: "{}" });
+    }
+    if (!can("ledger.read")) {
+      workspaceStatus.textContent = "Your role cannot view the ledger. Ask the pilot operator for access.";
+      return;
+    }
     const data = await api("/api/dashboard");
+    if (!signedIn || generation !== refreshGeneration) return;
     catalogue = data.catalogue || catalogue;
     ghsPerXlm = data.ghsPerXlm || ghsPerXlm;
     ghsPerUsdc = data.ghsPerUsdc || ghsPerUsdc;
     renderDashboard(data);
+    if (options.sync) workspaceStatus.textContent = "Testnet payments checked. Review any ledger exceptions.";
     if (currentInvoiceId) {
-      const view = await api(`/api/invoices/${currentInvoiceId}`);
-      renderInvoice(view);
+      const invoiceId = currentInvoiceId;
+      const view = await api(`/api/invoices/${invoiceId}`);
+      if (signedIn && invoiceId === currentInvoiceId && generation === refreshGeneration) renderInvoice(view);
     }
   } catch (error) {
-    orderStatus.textContent = error.message;
+    if (signedIn && generation === refreshGeneration) workspaceStatus.textContent = error.message;
   }
 }
-
 function renderDashboard(data) {
   document.getElementById("merchant-key").innerHTML = `<a href="${data.merchantExplorerUrl}" target="_blank" rel="noreferrer">${data.merchantPublicKey}</a>`;
   document.getElementById("merchant-balance").textContent = data.hasUsdcTrustline
@@ -394,8 +456,20 @@ function renderInvoiceRows(id, invoices, extra) {
     .join("");
   rows.querySelectorAll("button[data-open]").forEach((button) => {
     button.addEventListener("click", async () => {
-      currentInvoiceId = button.getAttribute("data-open");
-      renderInvoice(await api(`/api/invoices/${currentInvoiceId}`));
+      const id = button.dataset.open;
+      currentInvoiceId = id;
+      invoiceDetail.hidden = true;
+      invoiceSnapshot = "";
+      invoiceStatus.textContent = "Opening invoice…";
+      try {
+        const view = await api(`/api/invoices/${id}`);
+        if (currentInvoiceId !== id) return;
+        invoiceStatus.textContent = "";
+        renderInvoice(view);
+        document.getElementById("invoice-card").scrollIntoView();
+      } catch (error) {
+        if (currentInvoiceId === id) invoiceStatus.textContent = error.message;
+      }
     });
   });
 }
@@ -403,6 +477,10 @@ function renderInvoiceRows(id, invoices, extra) {
 function renderInvoice(view) {
   if (!view?.invoice) return;
   const invoice = view.invoice;
+  const snapshot = JSON.stringify(view);
+  if (snapshot === invoiceSnapshot && !invoiceDetail.hidden) return;
+  invoiceSnapshot = snapshot;
+  const testToolsWereOpen = invoiceDetail.querySelector(".test-actions")?.open;
   invoiceEmpty.hidden = true;
   invoiceDetail.hidden = false;
   const owed =
@@ -414,11 +492,11 @@ function renderInvoice(view) {
       ? `<p class="excess">Excess received: <strong>GHS ${formatGhs(invoice.excessGhs)}</strong> (${invoice.excessXlm} ${unitOf(invoice)}).</p>`
       : "";
   invoiceDetail.innerHTML = `
-    <p><span class="badge ${invoice.status}">${invoice.status}</span> · parsed by ${invoice.parseMethod}</p>
+    <p><span class="badge ${escapeHtml(invoice.status)}">${escapeHtml(invoice.status)}</span> <span class="pill warn">Testnet payment</span> · parsed by ${escapeHtml(invoice.parseMethod)}</p>
     <ul class="item-list">
       ${invoice.items.map((item) => `<li>${item.quantity} × ${item.name} — GHS ${item.lineTotalGhs}</li>`).join("")}
     </ul>
-    <p><strong>GHS ${invoice.amountGhs}</strong> at the demo rate is <strong>${invoice.amountXlm} ${unitOf(invoice)}</strong>.</p>
+    <p>Invoice total: <strong>GHS ${escapeHtml(invoice.amountGhs)}</strong><br>Testnet payment request at the demo rate: <strong>${escapeHtml(invoice.amountXlm)} ${unitOf(invoice)}</strong>.</p>
     ${owed}
     ${excess}
     <p>Memo: <span class="mono">${invoice.memo}</span></p>
@@ -447,14 +525,20 @@ function renderInvoice(view) {
     <div class="row">
       <button type="button" class="secondary" id="copy-sep7">Copy SEP-7 link</button>
       ${invoice.sep7Muxed ? `<button type="button" class="secondary" id="copy-sep7-muxed">Copy SEP-7 link (muxed)</button>` : ""}
-      ${invoice.muxedAddress ? `<button type="button" class="secondary" id="pay-muxed">Simulate payment to muxed address, no memo</button>` : ""}
-      <button type="button" id="pay-exact">Simulate exact payment</button>
-      <button type="button" class="secondary" id="pay-under">Simulate underpayment</button>
-      <button type="button" class="secondary" id="pay-unmatched">Simulate unmatched payment</button>
-      <button type="button" class="secondary" id="pay-wrong-asset">Simulate ${otherAsset(invoice)} sent to this memo</button>
     </div>
+    ${can("testnet.sponsor") ? `<details class="test-actions" ${testToolsWereOpen ? "open" : ""}>
+    <summary>Test payment tools</summary>
+    <p class="muted">These sample scenarios submit actual Stellar Testnet transactions using the configured demo buyer. They do not move real funds.</p>
+    <div class="row">
+      ${invoice.muxedAddress ? `<button type="button" class="secondary" id="pay-muxed">Send to muxed address, no memo</button>` : ""}
+      <button type="button" id="pay-exact">Send exact test payment</button>
+      <button type="button" class="secondary" id="pay-under">Send a short test payment</button>
+      <button type="button" class="secondary" id="pay-unmatched">Send an unmatched test payment</button>
+      <button type="button" class="secondary" id="pay-wrong-asset">Send the wrong test asset</button>
+    </div>
+    </details>` : ""}
     <div id="payment-links"></div>
-    <div id="invoice-proposals">${(view.proposals || []).map(proposalCard).join("")}</div>
+    <div id="invoice-proposals">${(view.proposals || []).map(proposal => proposalCard(proposal)).join("")}</div>
   `;
   document.getElementById("copy-whatsapp").addEventListener("click", () => copyText(invoice.whatsappReply, "WhatsApp reply copied."));
   const stillOwedBtn = document.getElementById("copy-still-owed");
@@ -464,10 +548,10 @@ function renderInvoice(view) {
   document.getElementById("copy-sep7").addEventListener("click", () => copyText(invoice.sep7, "SEP-7 link copied."));
   document.getElementById("copy-sep7-muxed")?.addEventListener("click", () => copyText(invoice.sep7Muxed, "Muxed SEP-7 link copied."));
   document.getElementById("pay-muxed")?.addEventListener("click", () => demoPay({ memo: invoice.memo, omitMemo: true, toMuxed: true }));
-  document.getElementById("pay-exact").addEventListener("click", () => demoPay({ memo: invoice.memo }));
-  document.getElementById("pay-under").addEventListener("click", () => demoPay({ memo: invoice.memo, amount: underAmount(invoice.amountXlm) }));
-  document.getElementById("pay-unmatched").addEventListener("click", () => demoPay({ amount: "0.1", omitMemo: true }));
-  document.getElementById("pay-wrong-asset").addEventListener("click", () =>
+  document.getElementById("pay-exact")?.addEventListener("click", () => demoPay({ memo: invoice.memo }));
+  document.getElementById("pay-under")?.addEventListener("click", () => demoPay({ memo: invoice.memo, amount: underAmount(invoice.amountXlm) }));
+  document.getElementById("pay-unmatched")?.addEventListener("click", () => demoPay({ amount: "0.1", omitMemo: true }));
+  document.getElementById("pay-wrong-asset")?.addEventListener("click", () =>
     demoPay({ memo: invoice.memo, amount: invoice.amountXlm, asset: otherAsset(invoice) }),
   );
 
@@ -482,22 +566,29 @@ function renderInvoice(view) {
   }
 }
 
-async function copyText(value, success) {
-  await navigator.clipboard.writeText(value || "");
-  orderStatus.textContent = success;
+async function copyText(value, success, status = invoiceStatus) {
+  if (!value) { status.textContent = "Nothing to copy."; return; }
+  try {
+    await navigator.clipboard.writeText(value);
+    status.textContent = success;
+  } catch { status.textContent = "Clipboard unavailable. Select and copy the text manually."; }
 }
 
 async function demoPay(body) {
-  orderStatus.textContent = "Submitting a Testnet payment from the buyer account…";
-  try {
-    const result = await api("/api/demo-pay", { method: "POST", body: JSON.stringify(body) });
-    orderStatus.textContent = `Payment ${result.payment.hash.slice(0, 8)}… submitted.`;
-    await refresh();
-  } catch (error) {
-    orderStatus.textContent = error.message;
-  }
+  await runOnce("demo-payment", null, async () => {
+    invoiceStatus.textContent = "Submitting a payment from the demo buyer account on Stellar Testnet…";
+    invoiceDetail.querySelectorAll('[id^="pay-"]').forEach(button => { button.disabled = true; });
+    try {
+      const result = await api("/api/demo-pay", { method: "POST", body: JSON.stringify(body) });
+      invoiceStatus.textContent = `Testnet payment ${result.payment.hash.slice(0, 8)}… submitted. Check the invoice and the matching transaction below.`;
+      await refresh();
+    } catch (error) {
+      invoiceStatus.textContent = `${error.message} Check the Testnet ledger before sending another test payment.`;
+    } finally {
+      invoiceDetail.querySelectorAll('[id^="pay-"]').forEach(button => { button.disabled = false; });
+    }
+  });
 }
-
 function underAmount(amount) {
   const value = Number(amount);
   if (!Number.isFinite(value) || value <= 0.2) return "0.1";
@@ -576,12 +667,21 @@ let csrfToken = "";
 let activeMerchantId = "";
 let signedIn = false;
 function showSession(session) {
+  permissions = new Set(session?.permissions || []);
+  document.querySelectorAll("[data-permission]").forEach(el => {
+    el.hidden = !can(el.dataset.permission);
+  });
   signedIn = Boolean(session);
   csrfToken = session?.csrfToken || "";
   activeMerchantId = session?.merchantId || "";
   document.getElementById("merchant-app").hidden = !signedIn;
   document.getElementById("auth-panel").hidden = signedIn;
-  document.getElementById("signed-in-merchant").textContent = session?.email || "";
+  document.getElementById("signed-in-merchant").textContent = session ? `${session.email} · ${session.role || "merchant"}` : "";
+  if (!session) {
+    orderText.value = ""; draft = null; currentInvoiceId = null;
+    invoiceDetail.replaceChildren(); preview.replaceChildren();
+    invoiceSnapshot = ""; invoiceDetail.hidden = true; preview.hidden = true;
+  }
 }
 async function api(url, options = {}) {
   const response = await fetch(url, {
@@ -593,9 +693,18 @@ async function api(url, options = {}) {
     showSession(null); location.reload();
     throw new Error("Merchant session changed. Reloading.");
   }
-  const data = await response.json();
-  if (response.status === 401 && signedIn) { showSession(null); location.reload(); }
-  if (!response.ok) throw new Error(data.error || "Request failed");
+  const data = await response.json().catch(() => null);
+  if (response.status === 401 && signedIn) {
+    showSession(null);
+    document.getElementById("auth-error").textContent = "Your session ended. Sign in again to continue.";
+  }
+  if (!response.ok) {
+    const message = response.status === 403 ? (/mfa|authenticator|sign in again/i.test(String(data?.error)) ? "Sign out and sign in with a new authenticator code before approving. Then review the exact terms again." : "Your role or session does not allow this action. Sign in again or contact the pilot operator if you need access.")
+      : response.status === 429 ? "Too many attempts. Wait before trying again."
+      : data?.error || "Request failed.";
+    throw Object.assign(new Error(message), { status: response.status });
+  }
+  if (!data) throw new Error("The server reply could not be read.");
   return data;
 }
 
@@ -623,10 +732,10 @@ function renderAgent(agent) {
   } else {
     list.innerHTML = agent.pending.map((proposal) => proposalCard(proposal, true)).join("");
     list.querySelectorAll("[data-approve]").forEach((button) => {
-      button.addEventListener("click", () => reviewProposal(button.getAttribute("data-approve"), "approve", button.dataset.revision));
+      button.addEventListener("click", () => runOnce("proposal", button, () => reviewProposal(button.dataset.approve, "approve", button.dataset.revision)));
     });
     list.querySelectorAll("[data-reject]").forEach((button) => {
-      button.addEventListener("click", () => reviewProposal(button.getAttribute("data-reject"), "reject"));
+      button.addEventListener("click", () => runOnce("proposal", button, () => reviewProposal(button.dataset.reject, "reject")));
     });
   }
 
@@ -648,10 +757,12 @@ function renderAgent(agent) {
 }
 
 function proposalCard(proposal, actionable = false) {
-  const actions = actionable
+  const approve = actionable && can("financial.approve");
+  const reject = actionable && can("agent.manage");
+  const actions = approve || reject
     ? `<div class="row">
-        <button type="button" data-approve="${proposal.id}" data-revision="${escapeHtml(proposal.approvalRevision || "")}">Approve</button>
-        <button type="button" class="secondary" data-reject="${proposal.id}">Reject</button>
+        ${approve ? `<button type="button" data-approve="${escapeHtml(proposal.id)}" data-revision="${escapeHtml(proposal.approvalRevision || "")}">${proposal.refund ? "Approve exact refund" : "Approve proposal"}</button>` : ""}
+        ${reject ? `<button type="button" class="secondary" data-reject="${escapeHtml(proposal.id)}">Reject</button>` : ""}
       </div>`
     : `<p class="muted">Status: ${escapeHtml(proposal.status)}</p>`;
   const body = [
@@ -663,8 +774,8 @@ function proposalCard(proposal, actionable = false) {
          <p class="muted">${escapeHtml(proposal.refund.note)}</p>
          ${proposal.refundTxHash ? `<p>${proposal.authorizationUnverified ? "Historical refund evidence; authorization unverified:" : "Refund seen on chain:"} <a href="https://stellar.expert/explorer/testnet/tx/${escapeHtml(proposal.refundTxHash)}" target="_blank" rel="noreferrer">${shorten(proposal.refundTxHash)}</a></p>` : ""}
          ${proposal.authorizationUnverified ? `<p>Authorization unverified. Reconcile this historical operation manually.</p>` : ""}
-         ${proposal.refund.sep7Tx ? `<p class="sep7 mono">${escapeHtml(proposal.refund.sep7Tx)}</p>` : ""}
-         ${proposal.refund.xdr ? `<p class="label">Unsigned XDR</p><pre class="xdr">${escapeHtml(proposal.refund.xdr)}</pre>` : ""}`
+         ${proposal.refund.sep7Tx && can("financial.approve") ? `<p>Unsigned Testnet wallet request. Review it before signing; approval alone does not send it.</p><p class="sep7 mono">${escapeHtml(proposal.refund.sep7Tx)}</p>` : ""}
+         ${proposal.refund.xdr && can("financial.approve") ? `<p class="label">Unsigned Testnet XDR</p><pre class="xdr">${escapeHtml(proposal.refund.xdr)}</pre>` : ""}`
       : "",
     proposal.matches?.length
       ? `<ol>${proposal.matches.map((match) => `<li><span class="mono">${escapeHtml(match.memo)}</span> (score ${match.score}): ${escapeHtml(match.reason)}</li>`).join("")}</ol>`
@@ -699,13 +810,14 @@ function badgeFor(action) {
 }
 
 async function reviewProposal(id, action, revision) {
-  orderStatus.textContent = action === "approve" ? "Approving proposal…" : "Rejecting proposal…";
+  workspaceStatus.textContent = action === "approve" ? "Approving proposal…" : "Rejecting proposal…";
   try {
     await api(`/api/agent/proposals/${id}/${action}`, { method: "POST", body: JSON.stringify({ revision }) });
-    orderStatus.textContent = action === "approve" ? "Proposal approved. Nothing was sent or submitted automatically." : "Proposal rejected.";
+    workspaceStatus.textContent = action === "approve" ? "Proposal approved. No payment or message was sent." : "Proposal rejected.";
     await refresh();
   } catch (error) {
-    orderStatus.textContent = error.message;
+    workspaceStatus.textContent = error.message;
+    await refresh();
   }
 }
 
@@ -732,13 +844,24 @@ async function savePolicy(event) {
 
 document.getElementById("login-form").addEventListener("submit", async event => {
   event.preventDefault();
-  const email=document.getElementById("auth-email").value, passwordInput=document.getElementById("auth-password");
-  const password=passwordInput.value; passwordInput.value="";
-  try {
-    await api("/api/auth/login",{method:"POST",body:JSON.stringify({email,password})});
-    // Reload clears any prior merchant state and reads the new server session.
-    location.reload();
-  } catch(error) { document.getElementById("auth-error").textContent=error.message; }
+  await runOnce("login", event.submitter, async () => {
+    const email = document.getElementById("auth-email").value.trim();
+    const passwordInput = document.getElementById("auth-password");
+    const otpInput = document.getElementById("auth-otp");
+    const password = passwordInput.value;
+    const otp = otpInput.value;
+    const status = document.getElementById("auth-error");
+    passwordInput.value = "";
+    otpInput.value = "";
+    status.textContent = "Signing in…";
+    try {
+      await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password, otp }) });
+      location.reload();
+    } catch (error) {
+      status.textContent = error.message;
+      passwordInput.focus();
+    }
+  });
 });
 document.getElementById("logout-btn").addEventListener("click",async()=>{
   try {await api("/api/auth/logout",{method:"POST"});location.reload();}
@@ -748,4 +871,4 @@ document.getElementById("logout-btn").addEventListener("click",async()=>{
   try {showSession(await api("/api/auth/session"));await refresh();}
   catch {showSession(null);}
 })();
-setInterval(()=>{if(signedIn)refresh();},5000);
+setInterval(() => { if (signedIn && !invoiceBusy && !cashoutBusy && !operationLocks.size && !document.hidden) refresh(); }, 10000);

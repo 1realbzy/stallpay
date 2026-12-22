@@ -1,0 +1,12 @@
+# Synthetic merchant pilot walkthrough
+
+This workspace is for Stellar Testnet and simulated mobile money payout only. Use fictitious orders, test wallets and sample amounts. Do not paste customer details or enter a real mobile money account.
+
+1. **Sign in.** The operator provisions the merchant or staff account and enrolls the authenticator through the operator CLI. Enter the six-digit code with your email and password. Ask the operator for recovery if your authenticator is lost. Do not share setup secrets or codes in chat.
+2. **Invoice.** Load the sample order or paste an invented WhatsApp order. Review the recognized items and quantities, delivery note, GHS total and Testnet payment amount before creating the invoice. The QR, wallet request and WhatsApp reply are for Testnet. Creating an invoice does not send the reply. If a request loses its response, check the invoice ledger before creating it again.
+3. **Reconcile.** Use **Sync Testnet payments** to update the ledger and inspect matched proofs. Exact, short, extra and unmatched payments stay distinct. A privileged demo tool can submit actual Stellar Testnet transactions for sample scenarios; it does not send real funds. If the response is lost, check the ledger before trying again.
+4. **Refund.** An approver reviews the destination, asset, amount, memo and expiration on the proposal before approving the exact refund. Approval prepares the unsigned request; a permitted signer still checks and signs it in a Testnet wallet. Confirm any claimed refund in the ledger. A rejected or stale proposal should not be signed.
+5. **Withdraw.** Enter an amount and choose a test anchor. Complete its form; refresh status and review the exact withdrawal. After approval, compare the unsigned request with the amount, destination and memo before signing. A submitted Testnet transaction alone is not a confirmed payout. The mock payout is simulated. An unverified settlement is not a reason to send another payment. If the creation response is lost, check the list first; retrying the same amount and anchor from the same session reuses the request key.
+6. **Permissions.** The workspace hides actions a role cannot perform. The server still decides. If the session has expired or approval needs fresh MFA, sign in again with the authenticator and review the latest terms. For a denied role, contact the pilot operator.
+
+No production partner, Mainnet transfer, real funds, real mobile money settlement or customer outreach are part of this walkthrough.
