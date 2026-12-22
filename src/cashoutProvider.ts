@@ -1,5 +1,4 @@
-import { Networks } from "@stellar/stellar-sdk";
-import { config } from "./config.ts";
+import { assertTestnetConfiguration, config } from "./config.ts";
 import { mockAnchorEndpoints, mockAnchorFetch } from "./mockAnchor.ts";
 import { discoverAnchor, type AnchorEndpoints, type FetchLike } from "./sep24.ts";
 
@@ -12,10 +11,7 @@ export function parseAnchorChoice(value: unknown): AnchorChoice {
 }
 
 export async function anchorFor(choice: AnchorChoice): Promise<{ endpoints: AnchorEndpoints; fetchImpl: FetchLike }> {
-  if (config.networkPassphrase !== Networks.TESTNET ||
-      new URL(config.horizonUrl).origin !== "https://horizon-testnet.stellar.org") {
-    throw new Error("Withdrawals require Stellar Testnet and the official Testnet Horizon.");
-  }
+  assertTestnetConfiguration(config);
   switch (choice) {
     case "mock": return { endpoints: mockAnchorEndpoints(), fetchImpl: mockAnchorFetch() };
     case "testanchor": return {

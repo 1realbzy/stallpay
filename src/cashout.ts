@@ -204,6 +204,18 @@ export async function refreshOpenCashouts(): Promise<number> {
 }
 
 export function publicCashout(record: CashoutRecord) {
-  const { token: _token, ...rest } = record;
-  return { ...rest, status: record.status === "completed" && !record.settlementVerifiedAt ? "unknown_settlement" : record.status };
+  const { token: _token, transaction, ...rest } = record;
+  const status = record.status === "completed" && !record.settlementVerifiedAt ? "unknown_settlement" : record.status;
+  // Wallet-facing UI requires these display fields, not arbitrary provider
+  // payloads, customer data, callback links, or provider auth credentials.
+  const fields = ["amount_in", "amount_fee", "amount_out", "amount_out_asset", "withdraw_memo", "withdraw_memo_type"];
+  if (status === "completed") fields.push("external_transaction_id");
+  if (record.mock) fields.push("momo_network", "momo_number_masked");
+  return {
+    ...rest,
+    status,
+    interactiveUrl: status === "incomplete" ? record.interactiveUrl : "",
+    transaction: transaction ? Object.fromEntries(fields.flatMap((k) =>
+      typeof transaction[k] === "string" ? [[k, transaction[k]]] : [])) : null,
+  };
 }

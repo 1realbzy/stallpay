@@ -240,3 +240,23 @@ it("fails closed on the discovery network and endpoint before authentication", a
   await assert.rejects(() => discoverAnchor(host, fixture(Networks.TESTNET, "other.example")), /unexpected endpoint/);
   assert.equal((await discoverAnchor(host, fixture(Networks.TESTNET))).homeDomain, host);
 });
+
+it("requires official Testnet services before startup and signing", async () => {
+  const { assertTestnetConfiguration, config } = await import("../src/config.ts");
+  assert.doesNotThrow(() => assertTestnetConfiguration(config));
+  for (const overrides of [
+    { networkPassphrase: Networks.PUBLIC },
+    { horizonUrl: "https://horizon.stellar.org" },
+    { friendbotUrl: "https://example.com" },
+    { horizonUrl: "https://user:pass@horizon-testnet.stellar.org" },
+  ]) assert.throws(() => assertTestnetConfiguration({ ...config, ...overrides }), /requires the Stellar Testnet/);
+});
+
+it("keeps only expected display data from the anchor", async () => {
+  const { publicCashout } = await import("../src/cashout.ts");
+  const value = publicCashout({ status: "unknown_settlement", token: "secret", interactiveUrl: "private",
+    transaction: { amount_in: "2", more_info_url: "private", customer_id: "private", external_transaction_id: "unverified" },
+  } as unknown as CashoutRecord);
+  assert.deepEqual(value.transaction, { amount_in: "2" });
+  assert.equal(value.interactiveUrl, "");
+});

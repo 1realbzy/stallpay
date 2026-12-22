@@ -1,3 +1,4 @@
+import { Networks } from "@stellar/stellar-sdk";
 import dotenv from "dotenv";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +12,7 @@ export const ROOT_DIR = root;
 export const config = {
   horizonUrl: process.env.HORIZON_URL || "https://horizon-testnet.stellar.org",
   friendbotUrl: process.env.FRIENDBOT_URL || "https://friendbot.stellar.org",
-  networkPassphrase: process.env.NETWORK_PASSPHRASE || "Test SDF Network ; September 2015",
+  networkPassphrase: process.env.NETWORK_PASSPHRASE || Networks.TESTNET,
   merchantSecret: process.env.MERCHANT_SECRET || "",
   buyerSecret: process.env.BUYER_SECRET || "",
   ghsPerXlm: Number(process.env.GHS_PER_XLM || DEFAULT_GHS_PER_XLM),
@@ -34,6 +35,24 @@ export const config = {
   agentMaxChases: Number(process.env.AGENT_MAX_CHASES || 3),
   agentRequireMessageApproval: process.env.AGENT_REQUIRE_MESSAGE_APPROVAL !== "false",
 };
+
+export function assertTestnetConfiguration(settings: Pick<typeof config, "networkPassphrase" | "horizonUrl" | "friendbotUrl">): void {
+  function official(value: string, origin: string): boolean {
+    try {
+      const url = new URL(value);
+      return url.origin === origin && url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  }
+  if (settings.networkPassphrase !== Networks.TESTNET ||
+      !official(settings.horizonUrl, "https://horizon-testnet.stellar.org") ||
+      !official(settings.friendbotUrl, "https://friendbot.stellar.org")) {
+    throw new Error("StallPay requires the Stellar Testnet passphrase and official Testnet Horizon and Friendbot endpoints.");
+  }
+}
+
+assertTestnetConfiguration(config);
 
 export function requireSecrets(): { merchantSecret: string; buyerSecret: string } {
   if (!config.merchantSecret || !config.buyerSecret) {
