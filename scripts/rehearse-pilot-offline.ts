@@ -2,29 +2,18 @@
 // and no payment signing, external provider, or network submission.
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Invoice, AgentProposal } from "../src/types.ts";
+import { awaitFixtureHealth, stopFixture } from "../tests/http-fixture.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const guard = fileURLToPath(new URL("./lib/pilot-offline-guard.cjs", import.meta.url));
-const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
-
-async function takePort() {
-  const listener = net.createServer().listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const { port } = listener.address() as net.AddressInfo;
-  await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
-  return port;
-}
-
 async function main() {
   assert.equal(process.argv.length, 2, "The offline rehearsal does not accept arguments.");
   assert(!existsSync(path.join(root, ".env")), "Run the rehearsal in a clean checkout with no .env file.");
@@ -32,11 +21,9 @@ async function main() {
   const pathEnv = process.env.PATH || "";
   // Do not inherit provider credentials, wallet seeds, proxy settings, or a live database.
   for (const key of Object.keys(process.env)) delete process.env[key];
-  const port = await takePort();
-  const base = `http://127.0.0.1:${port}`;
   const env = { PATH: pathEnv, HOME: dir, STALLPAY_DATA_DIR: dir,
     STALLPAY_MASTER_KEY: randomBytes(32).toString("base64"), STALLPAY_AUDIT_KEY: randomBytes(32).toString("base64"),
-    PORT: String(port), PUBLIC_URL: base, POLL_MS: "2147483647", STALLPAY_SECURE_COOKIE: "false", NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" };
+    PORT: "0", POLL_MS: "2147483647", STALLPAY_SECURE_COOKIE: "false", NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" };
   Object.assign(process.env, env);
   let child: ReturnType<typeof spawn> | undefined;
   let step = "startup";
@@ -45,6 +32,7 @@ async function main() {
   try {
     createRequire(import.meta.url)(guard);
     await assert.rejects(fetch("https://example.invalid"), /External network disabled/);
+    const { config } = await import("../src/config.ts");
     const { Keypair, Networks, Transaction, TransactionBuilder } = await import("@stellar/stellar-sdk");
     const { DatabaseSync } = await import("node:sqlite");
     const auth = await import("../src/merchantAuth.ts");
@@ -71,17 +59,16 @@ async function main() {
     const clerk = await auth.provisionStaff({ merchantId: merchant.id, email: "demo-clerk@example.invalid", password, role: "clerk" });
     const reviewer = await auth.provisionStaff({ merchantId: merchant.id, email: "demo-reviewer@example.invalid", password, role: "approver" });
     const viewer = await auth.provisionStaff({ merchantId: merchant.id, email: "demo-viewer@example.invalid", password, role: "viewer" });
-    const local = { id: merchant.id, merchantSecret: "", merchantPublicKey: merchant.merchantPublicKey, externalWallet: true, ...keys, origin: base };
     type Session = { cookie: string; csrf: string; role: string };
     child = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], {
-      cwd: root, env: { ...env, NODE_OPTIONS: "--require=" + JSON.stringify(guard) }, stdio: ["ignore", "ignore", "ignore"],
+      cwd: root, env: { ...env, NODE_OPTIONS: "--require=" + JSON.stringify(guard) }, stdio: ["ignore", "pipe", "pipe"],
     });
-    for (let index = 0; index < 80; index++) {
-      const response = await fetch(base + "/api/health", { signal: AbortSignal.timeout(1500) }).catch(() => null);
-      if (response?.ok) { assert.equal((await response.json()).network, "testnet"); break; }
-      assert(child.exitCode === null && index < 79, "Loopback HTTP startup failed.");
-      await pause(125);
-    }
+    let startupOutput = "";
+    child.stdout?.on("data", bytes => { startupOutput = (startupOutput + String(bytes)).slice(-4000); });
+    child.stderr?.resume();
+    const base = await awaitFixtureHealth(child, () => startupOutput);
+    config.publicUrl = base; // Match child’s dynamically assigned mock-anchor origin.
+    const local = { id: merchant.id, merchantSecret: "", merchantPublicKey: merchant.merchantPublicKey, externalWallet: true, ...keys, origin: base };
     const call = (session: Session | undefined, route: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) =>
       fetch(base + route, { method, signal: AbortSignal.timeout(7000), headers: { ...(session ? { cookie: session.cookie, "x-csrf-token": session.csrf } : {}),
         ...(method !== "GET" ? { origin: base, "content-type": "application/json" } : {}), ...headers },
@@ -209,11 +196,7 @@ async function main() {
     const label = error instanceof Error && error.name === "AssertionError" ? "assertion failed" : "local operation failed";
     throw Error(`Offline rehearsal failed at ${step}: ${label}.`);
   } finally {
-    if (child && child.exitCode === null) {
-      child.kill("SIGTERM");
-      await Promise.race([once(child, "exit"), pause(3000)]);
-      if (child.exitCode === null) { child.kill("SIGKILL"); await once(child, "exit"); }
-    }
+    if (child) await stopFixture(child);
     await rm(dir, { recursive: true, force: true });
   }
 }
