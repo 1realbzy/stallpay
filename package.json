@@ -20,7 +20,7 @@
     "demo:cashout": "tsx scripts/demo-cashout.ts",
     "trustline": "tsx scripts/trustline.ts",
     "proofs": "tsx scripts/proofs.ts",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
   "engines": {
