@@ -23,7 +23,7 @@
     "trustline": "tsx scripts/trustline.ts",
     "proofs": "tsx scripts/proofs.ts",
     "db": "node --import tsx scripts/database.ts",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test --test-concurrency=2 tests/*.test.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
   "engines": {

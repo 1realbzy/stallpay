@@ -1,0 +1,31 @@
+name: Verify StallPay
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: node --check public/app.js
+      - name: Repeat clean test processes
+        run: |
+          set -euo pipefail
+          for run in 1 2 3; do
+            echo "::group::Regression run $run"
+            npm test
+            echo "::endgroup::"
+          done
+      - run: npm audit --audit-level=low

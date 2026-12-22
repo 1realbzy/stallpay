@@ -17,7 +17,10 @@ const auth=await import("../src/merchantAuth.ts");
 const {totpCode}=await import("../src/mfa.ts");
 const enrolled=new Map<string,{secret:string,next:number}>();
 function enroll(email:string){enrolled.set(email,{secret:auth.enrollPrincipalMfa({email}).secret,next:-1});}
-async function otp(email:string){const remaining=30_000-Date.now()%30_000;if(remaining<5000)await new Promise(r=>setTimeout(r,remaining+100));const m=enrolled.get(email)!;return totpCode(m.secret,Date.now()+30_000*m.next++);}
+const originalClock=Date.now;
+const fixtureNow=originalClock();
+Date.now=()=>fixtureNow;
+function otp(email:string){const m=enrolled.get(email)!;return totpCode(m.secret,fixtureNow+30_000*m.next++);}
 const ctx=await import("../src/merchantContext.ts");
 const financial=await import("../src/financial.ts");
 const {localDemoSecurity,safeHttpError}=await import("../src/httpSecurity.ts");
@@ -43,12 +46,12 @@ const server=app.listen(0,"127.0.0.1");
 await once(server,"listening");
 port=(server.address() as {port:number}).port;
 const base=`http://127.0.0.1:${port}`;
-after(async()=>{await new Promise<void>(resolve=>server.close(()=>resolve())); await rm(dir,{recursive:true,force:true});});
+after(async()=>{Date.now=originalClock;await new Promise<void>(resolve=>server.close(()=>resolve())); await rm(dir,{recursive:true,force:true});});
 function request(route:string,method="GET",body?:unknown,cookie?:string,csrf?:string,origin?:string){
   return fetch(base+route,{method,headers:{...(body!==undefined?{"content-type":"application/json"}:{}),...(cookie?{cookie}:{}),...(csrf?{"x-csrf-token":csrf}:{}),...(origin?{origin}:{})},body:body===undefined?undefined:JSON.stringify(body)});
 }
 async function signIn(email:string,password=pass){
-  const res=await request("/api/auth/login","POST",{email,password,otp:await otp(email)});
+  const res=await request("/api/auth/login","POST",{email,password,otp:otp(email)});
   assert.equal(res.status,200);
   const cookie=res.headers.get("set-cookie")!;
   assert.match(cookie,/HttpOnly/);assert.match(cookie,/SameSite=Strict/);assert.match(cookie,/Path=\//);

@@ -1,12 +1,11 @@
+import { awaitFixtureHealth, stopFixture } from "./http-fixture.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import net from "node:net";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { Keypair } from "@stellar/stellar-sdk";
@@ -14,7 +13,6 @@ import { Keypair } from "@stellar/stellar-sdk";
 const cwd=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 const pause=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 const zapPort=process.env.STALLPAY_SECURITY_ZAP_PORT;
-async function freePort(){const s=net.createServer().listen(0,"127.0.0.1");await once(s,"listening");const p=(s.address() as net.AddressInfo).port;await new Promise<void>(r=>s.close(()=>r()));return p;}
 // Optional ZAP proxy records only disposable fixture requests. Login itself is
 // direct; never proxy or log actual passwords or enrolment codes.
 async function request(url:string,init:RequestInit={},proxy=true):Promise<Response>{
@@ -34,10 +32,10 @@ async function request(url:string,init:RequestInit={},proxy=true):Promise<Respon
 
 test("isolated pilot authorization matrix, malformed requests, and optional authenticated scanner",{timeout:240000},async()=>{
   const dir=await mkdtemp(path.join(tmpdir(),"stallpay-pilot-security-"));
-  const port=await freePort(),base=`http://127.0.0.1:${port}`;
   const master=randomBytes(32).toString("base64"),audit=randomBytes(32).toString("base64");
-  Object.assign(process.env,{STALLPAY_DATA_DIR:dir,STALLPAY_MASTER_KEY:master,STALLPAY_AUDIT_KEY:audit,PORT:String(port),PUBLIC_URL:base,POLL_MS:"2147483647"});
+  Object.assign(process.env,{STALLPAY_DATA_DIR:dir,STALLPAY_MASTER_KEY:master,STALLPAY_AUDIT_KEY:audit,PORT:"0",POLL_MS:"2147483647"});
   const {provisionMerchant,provisionStaff,enrollPrincipalMfa}=await import("../src/merchantAuth.ts");
+  const fixtureNow=Date.now();
   const {totpCode}=await import("../src/mfa.ts");
   const password="isolated-only-"+randomBytes(18).toString("hex");
   const roles=["owner","manager","clerk","approver","viewer"] as const;
@@ -52,13 +50,14 @@ test("isolated pilot authorization matrix, malformed requests, and optional auth
   // Enforce loopback at the application socket/DNS boundary. This is not an
   // OS sandbox; the app child receives no LLM or external provider secrets.
   const guard=path.join(dir,"loopback.cjs");
-  await writeFile(guard,`const net=require('node:net'),dns=require('node:dns');const ok=h=>['127.0.0.1','::1','localhost'].includes(h);const c=net.Socket.prototype.connect;net.Socket.prototype.connect=function(...args){const a=Array.isArray(args[0])?args[0]:args,o=a[0],h=typeof o==='object'&&o?(o.host||o.hostname||(o.path?'':'localhost')):typeof o==='number'?(typeof a[1]==='string'?a[1]:'localhost'):'';if(!ok(h))throw Error('external socket disabled in test');return c.apply(this,args)};const l=dns.lookup;dns.lookup=function(h,...a){if(!ok(h))throw Error('external DNS disabled in test');return l.call(this,h,...a)};`);
-  const env={PATH:process.env.PATH,HOME:dir,STALLPAY_DATA_DIR:dir,STALLPAY_MASTER_KEY:master,STALLPAY_AUDIT_KEY:audit,PORT:String(port),PUBLIC_URL:base,POLL_MS:"2147483647",NODE_OPTIONS:`--require=${guard}`};
+  await writeFile(guard,`Date.now=()=>${fixtureNow};const net=require('node:net'),dns=require('node:dns');const ok=h=>['127.0.0.1','::1','localhost'].includes(h);const c=net.Socket.prototype.connect;net.Socket.prototype.connect=function(...args){const a=Array.isArray(args[0])?args[0]:args,o=a[0],h=typeof o==='object'&&o?(o.host||o.hostname||(o.path?'':'localhost')):typeof o==='number'?(typeof a[1]==='string'?a[1]:'localhost'):'';if(!ok(h))throw Error('external socket disabled in test');return c.apply(this,args)};const l=dns.lookup;dns.lookup=function(h,...a){if(!ok(h))throw Error('external DNS disabled in test');return l.call(this,h,...a)};`);
+  const env={PATH:process.env.PATH,HOME:dir,STALLPAY_DATA_DIR:dir,STALLPAY_MASTER_KEY:master,STALLPAY_AUDIT_KEY:audit,PORT:"0",POLL_MS:"2147483647",NODE_OPTIONS:`--require=${guard}`};
   const child=spawn(process.execPath,["--import","tsx","src/index.ts"],{cwd,env,stdio:["ignore","pipe","pipe"]});
   let startup="";child.stdout.on("data",v=>startup+=String(v));child.stderr.on("data",v=>startup+=String(v));
   const observations:{role:string;method:string;route:string;status:number}[]=[];
   try{
-    for(let i=0;i<100;i++){try{if((await fetch(base+"/api/health")).ok)break;}catch{}if(child.exitCode!==null||i===99)throw Error("Isolated app failed startup: "+startup.slice(0,300));await pause(100);}
+    const base=await awaitFixtureHealth(child,()=>startup);
+    const port=new URL(base).port;
     const sessions:Record<string,{cookie:string;csrf:string;merchant:string}>={};
     const api=async(component:string,kind:string,op:string,args:Record<string,string>={})=>{
       assert.ok(zapPort);const res=await fetch(`http://127.0.0.1:${zapPort}/JSON/${component}/${kind}/${op}/?`+new URLSearchParams(args));assert.equal(res.status,200,`ZAP ${component}/${op} HTTP ${res.status}`);return res.json();
@@ -70,7 +69,7 @@ test("isolated pilot authorization matrix, malformed requests, and optional auth
       const scoped=await api("context","action","setContextInScope",{contextName:"StallPay isolated",booleanInScope:"true"});assert.equal(scoped.Result,"OK");
     }
     for(const f of fixtures){
-      const r=await request(base+"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",origin:base},body:JSON.stringify({email:f.email,password,otp:totpCode(f.secret)})},false);
+      const r=await request(base+"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",origin:base},body:JSON.stringify({email:f.email,password,otp:totpCode(f.secret,fixtureNow)})},false);
       assert.equal(r.status,200,`${f.role} login`); const j=await r.json();assert.equal(j.merchantId,f.owner.id);
       const cookie=r.headers.get("set-cookie")!;assert.match(cookie,/HttpOnly/i);assert.match(cookie,/SameSite=Strict/i);
       sessions[f.role]={cookie:cookie.split(";")[0],csrf:j.csrfToken,merchant:j.merchantId};
@@ -152,7 +151,7 @@ test("isolated pilot authorization matrix, malformed requests, and optional auth
     assert.equal((await probe("viewer","/api/auth/session")).status,401);
     console.log("PILOT_HTTP "+JSON.stringify({probes:observations.length,statuses:observations.reduce<Record<string,number>>((acc,o)=>(acc[o.status]=(acc[o.status]??0)+1,acc),{})}));
   }finally{
-    if(child.exitCode===null){child.kill("SIGTERM");await Promise.race([once(child,"exit"),pause(2500)]);if(child.exitCode===null)child.kill("SIGKILL");}
+    await stopFixture(child);
     await rm(dir,{recursive:true,force:true});
   }
 });

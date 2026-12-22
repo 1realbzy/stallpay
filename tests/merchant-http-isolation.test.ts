@@ -1,32 +1,26 @@
+import { awaitFixtureHealth, stopFixture } from "./http-fixture.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
-import net from "node:net";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { Keypair } from "@stellar/stellar-sdk";
 
 const cwd=path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const pause=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-async function takePort(){
-  const s=net.createServer().listen(0,"127.0.0.1"); await once(s,"listening");
-  const port=(s.address() as {port:number}).port; await new Promise<void>((r,j)=>s.close(e=>e?j(e):r()));return port;
-}
 test("merchant HTTP sessions isolate real fixture records, exact approvals, forms and audit identities", {timeout:60000}, async()=>{
   const dir=await mkdtemp(path.join(tmpdir(),"stallpay-http-auth-"));
-  const port=await takePort(), base=`http://127.0.0.1:${port}`;
   process.env.STALLPAY_DATA_DIR=dir;process.env.STALLPAY_MASTER_KEY=randomBytes(32).toString("base64");
   process.env.STALLPAY_AUDIT_KEY=randomBytes(32).toString("base64");
-  process.env.PORT=String(port);process.env.PUBLIC_URL=base;process.env.POLL_MS="2147483647";
+  process.env.POLL_MS="2147483647";
   const {provisionMerchant,provisionStaff,configureStaff,enrollPrincipalMfa}=await import("../src/merchantAuth.ts");
+  const fixtureNow=Date.now();
   const {totpCode}=await import("../src/mfa.ts");
   const mfa=new Map<string,{secret:string,next:number}>();
   const enroll=(email:string)=>mfa.set(email,{secret:enrollPrincipalMfa({email}).secret,next:-1});
-  const otp=async(email:string)=>{const remaining=30_000-Date.now()%30_000;if(remaining<5000)await pause(remaining+100);const m=mfa.get(email)!;return totpCode(m.secret,Date.now()+30_000*m.next++);};
+  const otp=(email:string)=>{const m=mfa.get(email)!;return totpCode(m.secret,fixtureNow+30_000*m.next++);};
   const {runWithMerchant}=await import("../src/merchantContext.ts");
   const {loadStore,updateStore}=await import("../src/store.ts");
   const {refreshCashout}=await import("../src/cashout.ts");
@@ -45,7 +39,7 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
   const clerk=await provisionStaff({merchantId:a.id,email:"clerk-a@example.invalid",password,role:"clerk"});
   const approver=await provisionStaff({merchantId:a.id,email:"approver-a@example.invalid",password,role:"approver"});
   enroll(viewer.email);enroll(clerk.email);enroll(approver.email);
-  const contexts={a:{id:a.id,...ka,origin:base},b:{id:b.id,...kb,origin:base}};
+  const contexts={a:{id:a.id,...ka,origin:"http://127.0.0.1:0"},b:{id:b.id,...kb,origin:"http://127.0.0.1:0"}};
   assert.notEqual(a.merchantPublicKey,b.merchantPublicKey);
   // An existing unscoped SQLite ledger cannot be silently attached to a new
   // login, and a registered local-demo cannot be opened as an unscoped CLI.
@@ -63,19 +57,16 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
   // Prevent the application process from reaching Horizon, a faucet, LLM or
   // any external host. Fixture ledger results are injected in this test only.
   const guard=path.join(dir,"loopback.cjs");
-  await writeFile(guard,`const net=require('node:net'),dns=require('node:dns');const ok=h=>['127.0.0.1','::1','localhost'].includes(h);const c=net.Socket.prototype.connect;net.Socket.prototype.connect=function(...args){const a=Array.isArray(args[0])?args[0]:args,o=a[0],h=typeof o==='object'&&o?(o.host||o.hostname||(o.path?'':'localhost')):typeof o==='number'?(typeof a[1]==='string'?a[1]:'localhost'):'';if(!ok(h))throw Error('external socket disabled in test');return c.apply(this,args)};const l=dns.lookup;dns.lookup=function(h,...a){if(!ok(h))throw Error('external DNS disabled in test');return l.call(this,h,...a)};`);
-  const env={PATH:process.env.PATH,HOME:dir,STALLPAY_DATA_DIR:dir,STALLPAY_MASTER_KEY:process.env.STALLPAY_MASTER_KEY,STALLPAY_AUDIT_KEY:process.env.STALLPAY_AUDIT_KEY,PORT:String(port),PUBLIC_URL:base,POLL_MS:"2147483647",NODE_OPTIONS:`--require=${guard}`};
+  await writeFile(guard,`Date.now=()=>${fixtureNow};const net=require('node:net'),dns=require('node:dns');const ok=h=>['127.0.0.1','::1','localhost'].includes(h);const c=net.Socket.prototype.connect;net.Socket.prototype.connect=function(...args){const a=Array.isArray(args[0])?args[0]:args,o=a[0],h=typeof o==='object'&&o?(o.host||o.hostname||(o.path?'':'localhost')):typeof o==='number'?(typeof a[1]==='string'?a[1]:'localhost'):'';if(!ok(h))throw Error('external socket disabled in test');return c.apply(this,args)};const l=dns.lookup;dns.lookup=function(h,...a){if(!ok(h))throw Error('external DNS disabled in test');return l.call(this,h,...a)};`);
+  const env={PATH:process.env.PATH,HOME:dir,STALLPAY_DATA_DIR:dir,STALLPAY_MASTER_KEY:process.env.STALLPAY_MASTER_KEY,STALLPAY_AUDIT_KEY:process.env.STALLPAY_AUDIT_KEY,PORT:"0",POLL_MS:"2147483647",NODE_OPTIONS:`--require=${guard}`};
   const child=spawn(process.execPath,["--import","tsx","src/index.ts"],{cwd,env,stdio:["ignore","pipe","pipe"]});
   let appOutput=""; child.stdout.on("data",v=>appOutput+=String(v)); child.stderr.on("data",v=>appOutput+=String(v));
   type Session={cookie:string;csrf:string;merchantId:string};
   try{
-    for(let i=0;i<80;i++){
-      try{if((await fetch(base+"/api/health")).ok)break;}catch{}
-      if(child.exitCode!==null)throw Error("App exited: "+appOutput.slice(0,300));
-      if(i===79)throw Error("App health unavailable");await pause(125);
-    }
+    const base=await awaitFixtureHealth(child,()=>appOutput);
+    contexts.a.origin=contexts.b.origin=base;
     async function login(email:string):Promise<Session>{
-      const r=await fetch(base+"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",origin:base},body:JSON.stringify({email,password,otp:await otp(email)})});
+      const r=await fetch(base+"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",origin:base},body:JSON.stringify({email,password,otp:otp(email)})});
       assert.equal(r.status,200);
       const set=r.headers.get("set-cookie")??"";assert.match(set,/HttpOnly/i);assert.match(set,/SameSite=Strict/i);assert.match(set,/Path=\//i);
       const j=await r.json();return {cookie:set.split(";")[0],csrf:j.csrfToken,merchantId:j.merchantId};
@@ -201,7 +192,7 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
       const tokens=db.prepare("SELECT token_hash FROM merchant_sessions").all();assert.ok(!JSON.stringify(tokens).includes(sb.cookie.split("=")[1]));
     }finally{db.close()}
   }finally{
-    if(child.exitCode===null){child.kill("SIGTERM");await Promise.race([once(child,"exit"),pause(3000)]);if(child.exitCode===null)child.kill("SIGKILL")}
+    await stopFixture(child);
     await rm(dir,{recursive:true,force:true});
   }
 });

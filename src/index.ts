@@ -34,7 +34,8 @@ assertRecoveryCleared();
 const app = express();
 app.disable("x-powered-by");
 app.set("case sensitive routing",true);
-app.use(localDemoSecurity(config.port));
+let protectLoopback = localDemoSecurity(config.port);
+app.use((req, res, next) => protectLoopback(req, res, next));
 app.use(express.json({ limit: "32kb" }));
 app.use(express.static(path.join(ROOT_DIR, "public")));
 
@@ -271,6 +272,13 @@ app.use(localNotFound);
 app.use(safeHttpError);
 
 const server = app.listen(config.port, "127.0.0.1", () => {
+  if (config.port === 0) {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a bound loopback TCP address");
+    config.port = address.port;
+    if (!process.env.PUBLIC_URL) config.publicUrl = `http://127.0.0.1:${address.port}`;
+    protectLoopback = localDemoSecurity(address.port);
+  }
   console.log(`StallPay running on http://localhost:${config.port} (Stellar Testnet)`);
 });
 
