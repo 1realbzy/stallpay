@@ -39,7 +39,7 @@ Use the operator CLI below only against an authorized, isolated Testnet database
 
    The verification output contains only key version, aggregate counts and audit sequence. No ciphertext, seeds, provider tokens or MFA secrets are printed. Retain the pre-rotation keyring securely, separate from the database backup.
 
-4. Execute the offline operation with a new unique backup destination outside the live database directory. The CLI verifies current inventory and audit, writes a standalone verified encrypted SQLite backup, then rotates the database. Reject any legacy **plaintext provider** credential for an enrolled merchant; it must be explicitly reconciled first. Do not override ownership, alter approvals, or merely relabel such a record to get rotation to pass.
+4. Execute the offline operation with a new unique backup destination outside the live database directory. The CLI verifies current inventory and audit, writes a standalone verified SQLite backup containing encrypted credential fields (other database records are not fully encrypted), then rotates the database. Reject any legacy **plaintext provider** credential for an enrolled merchant; it must be explicitly reconciled first. Do not override ownership, alter approvals, or merely relabel such a record to get rotation to pass.
 
    ```bash
    node --import tsx scripts/keyring.ts rotate --to pilot-2 --backup /secure/backup/pre-pilot-2.sqlite --confirm-offline

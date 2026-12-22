@@ -18,7 +18,7 @@ StallPay's answer is an exception ledger: every invoice has a unique reference o
 - Lets the seller review and edit items and quantities, and flags low-confidence or unknown items.
 - Prices from a catalogue, not from a number the customer typed. The invoice, memo and QR are created only after the seller confirms.
 - Converts cedis to XLM at a fixed demo rate: 15 GHS = 1 XLM, so one bottle is 1 XLM.
-- Can price an invoice in testnet USDC instead (Circle's testnet issuer), at a fixed demo rate of 12 GHS = 1 USDC. The SEP-7 link then carries `asset_code` and `asset_issuer`.
+- Keeps invoice pricing in GHS and displays an illustrative Testnet USDC payment equivalent (Circle's testnet issuer), at a fixed demo rate of 12 GHS = 1 test USDC. The SEP-7 link then carries `asset_code` and `asset_issuer`.
 - Matches a payment to an invoice by memo, asset and amount. A payment in the wrong asset, or a "USDC" from any other issuer, stays unmatched with a stated reason.
 - Gives every invoice its own muxed (M...) address under the merchant account. A payment to that address matches the invoice by muxed id even with no memo; the SP- memo still works as before.
 - Can pay the network fee for a customer's payment to the merchant (fee-bump), and can create a seller account with 0 XLM whose reserves and USDC trustline the merchant sponsors.
@@ -97,8 +97,7 @@ Every action waits in a pending-approval queue. Approval is required for message
 
 ## Run it (local merchant dashboard)
 
-Use a fresh private data directory and a protected random 32-byte base64
-`STALLPAY_MASTER_KEY` (for example, generate it locally with `openssl rand -base64 32`).
+Use a fresh private data directory, a protected random 32-byte base64 `STALLPAY_MASTER_KEY` (or explicitly versioned local keyring), and a different random 32-byte base64 `STALLPAY_AUDIT_KEY`. Generate both in a protected secret manager. Every database-backed command requires the audit key. See [key management](docs/v2-pilot-key-management.md).
 Set `STALLPAY_PROVISION_EMAIL` and `STALLPAY_PROVISION_PASSWORD` through protected
 environment variables. Then:
 
@@ -107,16 +106,20 @@ npm ci
 npm run typecheck
 npm test
 npm run merchant:create
+# Enroll the owner in MFA via the trusted operator CLI. Redirect the secret
+# and one-use recovery codes to a private newly created file.
+(umask 077; set -o noclobber; npm run merchant:admin -- enroll-mfa > /secure/path/owner-mfa.txt)
 npm start
 ```
 
-Open http://localhost:3000 and sign in. Generated merchant wallets are unfunded;
+Open http://localhost:3000 and sign in with your email, password and authenticator code. Generated merchant wallets are unfunded;
 for an isolated funded Testnet demo, import **only disposable Testnet keys**
 using `npm run merchant:create -- --import-testnet-keys`. The operator must provision
 the correct merchant identity before importing legacy JSON, following the
 [database migration and recovery runbook](docs/v2-database-operations.md).
-No public signup or Mainnet is available. Read [merchant authentication](docs/v2-merchant-auth.md)
-for credentials, session and operator management.
+No public signup or Mainnet is available. Read [merchant authentication](docs/v2-merchant-auth.md) for credentials, roles, MFA and operator management. An existing efdc8b4 SQLite database requires the explicit audit bootstrap/migration procedure before startup; never discard or replace its history.
+
+For the controlled pilot, use [the reproducible fixture and usability protocol](docs/v2-pilot-demo-and-usability.md), [Ghana compliance release gates](docs/v2-pilot-compliance.md), [merchant workflow walkthrough](docs/v2-pilot-ui.md), and [key management](docs/v2-pilot-key-management.md). No live pilot, production custody, or regulatory approval is claimed.
 
 ### Testnet demo, step by step
 
