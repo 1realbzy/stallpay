@@ -60,6 +60,15 @@ test("isolated pilot authorization matrix, malformed requests, and optional auth
   try{
     for(let i=0;i<100;i++){try{if((await fetch(base+"/api/health")).ok)break;}catch{}if(child.exitCode!==null||i===99)throw Error("Isolated app failed startup: "+startup.slice(0,300));await pause(100);}
     const sessions:Record<string,{cookie:string;csrf:string;merchant:string}>={};
+    const api=async(component:string,kind:string,op:string,args:Record<string,string>={})=>{
+      assert.ok(zapPort);const res=await fetch(`http://127.0.0.1:${zapPort}/JSON/${component}/${kind}/${op}/?`+new URLSearchParams(args));assert.equal(res.status,200,`ZAP ${component}/${op} HTTP ${res.status}`);return res.json();
+    };
+    let contextId:string|undefined;
+    if(zapPort){
+      const context=await api("context","action","newContext",{contextName:"StallPay isolated"});contextId=context.contextId;assert.ok(contextId);
+      const inContext=await api("context","action","includeInContext",{contextName:"StallPay isolated",regex:`http://127\\.0\\.0\\.1:${port}/.*`});assert.equal(inContext.Result,"OK");
+      const scoped=await api("context","action","setContextInScope",{contextName:"StallPay isolated",booleanInScope:"true"});assert.equal(scoped.Result,"OK");
+    }
     for(const f of fixtures){
       const r=await request(base+"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",origin:base},body:JSON.stringify({email:f.email,password,otp:totpCode(f.secret)})},false);
       assert.equal(r.status,200,`${f.role} login`); const j=await r.json();assert.equal(j.merchantId,f.owner.id);
@@ -110,13 +119,10 @@ test("isolated pilot authorization matrix, malformed requests, and optional auth
     // Direct authenticated probes cover the complete route matrix. Automated
     // active scans target read-only/non-financial routes, with real rate limits.
     if(zapPort){
-      const api=async(component:string,kind:string,op:string,args:Record<string,string>={})=>{
-        const res=await fetch(`http://127.0.0.1:${zapPort}/JSON/${component}/${kind}/${op}/?`+new URLSearchParams(args));assert.equal(res.status,200);return res.json();
-      };
-      const context=await api("context","action","newContext",{contextName:"StallPay isolated"});assert.ok(context.contextId);
-      await api("context","action","includeInContext",{contextName:"StallPay isolated",regex:`http://127\\.0\\.0\\.1:${port}/.*`});
-      await api("context","action","setContextInScope",{contextName:"StallPay isolated",booleanInScope:"true"});
-      await api("core","action","setMode",{mode:"protect"});
+      // Strict static loopback target allowlist plus nonrecursive scans. ZAP
+      // Protected mode can reject an already recorded variant of an API path;
+      // use standard mode while keeping explicit origin and context boundaries.
+      await api("core","action","setMode",{mode:"standard"});
       await api("ascan","action","setOptionThreadPerHost",{Integer:"1"});
       // The scanner only receives synthetic sessions in this loopback test.
       const targets=["/api/health","/api/dashboard","/api/proofs","/api/cashouts","/api/parse"];
@@ -127,7 +133,7 @@ test("isolated pilot authorization matrix, malformed requests, and optional auth
         const result=await api("replacer","action","addRule",{description:desc,enabled:"true",matchType:"REQ_HEADER",matchRegex:"false",matchString:header,replacement,initiators:"2",url:`http://127\\.0\\.0\\.1:${port}/.*`});assert.equal(result.Result,"OK");
       }
       const scans=[];
-      for(const target of targets){const r=await api("ascan","action","scan",{url:base+target,recurse:"false",inScopeOnly:"true",contextId:context.contextId});if(r.scan!==undefined)scans.push({target,id:r.scan});else assert.fail(`ZAP could not start ${target}`);}
+      for(const target of targets){const r=await api("ascan","action","scan",{url:base+target,recurse:"false",inScopeOnly:"false",contextId:contextId!});if(r.scan!==undefined)scans.push({target,id:r.scan});else assert.fail(`ZAP could not start ${target}`);}
       const deadline=Date.now()+135000;const progress:Record<string,string>={};
       do{for(const scan of scans)progress[scan.target]=(await api("ascan","view","status",{scanId:scan.id})).status;if(Object.values(progress).every(v=>v==="100"))break;await pause(1500);}while(Date.now()<deadline);
       for(const scan of scans)if(progress[scan.target]!=="100")await api("ascan","action","stop",{scanId:scan.id});
