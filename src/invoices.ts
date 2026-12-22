@@ -300,7 +300,7 @@ export async function simulateBuyerPayment(options: {
   let hash: string;
   try {
     ({ hash } = await sendPayment({
-      sourceSecret: config.buyerSecret,
+      sourceSecret: buyer.secret(),
       destination: options.toMuxed && invoice?.muxedAddress ? invoice.muxedAddress : merchantKeypair().publicKey(),
       amount,
       memo,

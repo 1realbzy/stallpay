@@ -1,3 +1,5 @@
+import { merchantContext } from "./merchantContext.ts";
+import { authorizationBound } from "./financial.ts";
 import { randomUUID } from "node:crypto";
 import { Horizon } from "@stellar/stellar-sdk";
 import { assetKey, assetLabel } from "./assets.ts";
@@ -338,8 +340,8 @@ export async function refreshOpenCashouts(): Promise<number> {
 export function publicCashout(record: CashoutRecord, operations: import("./financial.ts").FinancialOperation[] = []) {
   const { token: _token, transaction, approvedQuote, paymentPlan, ...rest } = record;
   const op = operations.find((o) => o.id === record.operationId);
-  const released = op?.state === "released" && !op.ledgerHash && !!op.authorization && !!op.terms && op.authorization.revision === op.terms.revision && record.status === "pending_user_transfer_start" && Date.now() < Date.parse(op.authorization.expiresAt);
-  const status = record.status === "completed" && !verifiedCompletion(record, op) ? "unknown_settlement" : record.status;
+  const released = authorizationBound(op) && op?.state === "released" && !op.ledgerHash && !!op.authorization && !!op.terms && op.authorization.revision === op.terms.revision && record.status === "pending_user_transfer_start" && Date.now() < Date.parse(op.authorization.expiresAt);
+  const status = (record.status === "completed" && !verifiedCompletion(record, op)) || (op?.authorization && !authorizationBound(op)) ? "unknown_settlement" : record.status;
   // Wallet-facing UI requires these display fields, not arbitrary provider
   // payloads, customer data, callback links, or provider auth credentials.
   const fields = ["amount_in", "amount_fee", "amount_out", "amount_out_asset", "withdraw_memo", "withdraw_memo_type"];
@@ -350,7 +352,7 @@ export function publicCashout(record: CashoutRecord, operations: import("./finan
     status,
     approval: op?.terms ? { revision: op.terms.revision, expiresAt: op.terms.expiresAt, state: op.state, released } : null,
     paymentPlan: paymentPlan ? { ...paymentPlan, xdr: released ? paymentPlan.xdr : null, sep7Tx: released ? paymentPlan.sep7Tx : null } : null,
-    interactiveUrl: status === "incomplete" && safeInteractive(record) ? record.interactiveUrl : "",
+    interactiveUrl: status === "incomplete" && safeInteractive(record) ? (record.mock && merchantContext()?.origin ? new URL(new URL(record.interactiveUrl).pathname + new URL(record.interactiveUrl).search, merchantContext()!.origin).href : record.interactiveUrl) : "",
     transaction: transaction ? Object.fromEntries(fields.flatMap((k) => {
       const v = k === "external_transaction_id" ? op?.payoutReference : approvedQuote ? approvedQuote[k] : transaction[k];
       return typeof v === "string" ? [[k, v]] : [];
@@ -369,14 +371,14 @@ function safeInteractive(record: CashoutRecord): boolean {
 }
 
 function verifiedCompletion(record: CashoutRecord, op?: import("./financial.ts").FinancialOperation): boolean {
-  return record.status === "completed" && !!record.settlementVerifiedAt && op?.state === "completed" &&
+  return authorizationBound(op) && record.status === "completed" && !!record.settlementVerifiedAt && op?.state === "completed" &&
     !!op.authorization && !!op.terms && op.authorization.revision === op.terms.revision &&
     op.ledgerHash === op.terms.hash && !!op.payoutReference;
 }
 export function publicProof(proof: ProofRecord, store: import("./types.ts").StoreData): ProofRecord {
   if (proof.kind === "payout" && proof.status === "refund_sent") {
     const op = store.financialOperations?.find((o) => o.kind === "refund" && o.state === "completed" && o.ledgerHash === proof.txHash && o.ledgerOperationId === proof.operationId);
-    if (!op?.authorization || op.terms?.revision !== op.authorization.revision || op.terms?.hash !== proof.txHash)
+    if (!authorizationBound(op) || !op?.authorization || op.terms?.revision !== op.authorization.revision || op.terms?.hash !== proof.txHash)
       return { ...proof, status: "refund_unreconciled", detail: "Historical refund lacks exact approval evidence." };
   }
   if (proof.kind !== "cashout" || proof.status !== "completed") return proof;

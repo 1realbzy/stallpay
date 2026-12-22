@@ -1,3 +1,4 @@
+import { merchantContext } from "./merchantContext.ts";
 import { Networks } from "@stellar/stellar-sdk";
 import dotenv from "dotenv";
 import path from "node:path";
@@ -55,6 +56,8 @@ export function assertTestnetConfiguration(settings: Pick<typeof config, "networ
 assertTestnetConfiguration(config);
 
 export function requireSecrets(): { merchantSecret: string; buyerSecret: string } {
+  const active = merchantContext();
+  if (active) return { merchantSecret: active.merchantSecret, buyerSecret: active.buyerSecret };
   if (!config.merchantSecret || !config.buyerSecret) {
     throw new Error("Missing MERCHANT_SECRET or BUYER_SECRET. Run npm run setup first.");
   }

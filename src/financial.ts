@@ -1,3 +1,4 @@
+import { approvalIdentity, currentMerchantId, merchantContext } from "./merchantContext.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { Networks, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { assetKey, type InvoiceAsset } from "./assets.ts";
@@ -24,7 +25,7 @@ export type FinancialOperation = {
   state: "starting" | "unknown" | "started" | "review" | "released" | "funded" | "completed" | "exception";
   resourceId?: string;
   terms?: TransactionTerms;
-  authorization?: { id: string; approvedAt: string; consumedAt: string; revision: string; expiresAt: string };
+  authorization?: { merchantId?:string; actor?: "authenticated-merchant" | "local-cli"; sessionId?:string; id: string; approvedAt: string; consumedAt: string; revision: string; expiresAt: string };
   ledgerHash?: string;
   ledgerOperationId?: string;
   payoutReference?: string;
@@ -60,18 +61,21 @@ export function transactionTerms(input: { xdr: string; source?: string; recipien
   if (!Number.isSafeInteger(maxTime) || maxTime <= 0) throw new Error("Payment must have a finite expiry.");
   const terms = { source: tx.source, recipient: op.destination, amount: op.amount, asset: assetKey(input.asset),
     memo: input.memo, memoType: input.memoType, hash: tx.hash().toString("hex"), expiresAt: new Date(maxTime * 1000).toISOString() };
-  return { ...terms, revision: digest({ ...terms, scope: input.scope, quote: input.quote ?? null }) };
+  return { ...terms, revision: digest({ ...terms, merchantId:currentMerchantId(), scope: input.scope, quote: input.quote ?? null }) };
 }
 export function release(op: FinancialOperation, terms: TransactionTerms, revision: string, now = new Date()) {
   if (revision !== terms.revision || op.terms?.revision !== revision) throw new Error("Transaction revision is stale; review the exact payment again.");
   if (op.authorization || op.state !== "review") throw new Error("Authorization already consumed or transaction is not reviewable.");
   if (now.getTime() >= Date.parse(terms.expiresAt)) throw new Error("Transaction approval expired; no payment was authorized.");
-  op.authorization = { id: randomUUID(), approvedAt: now.toISOString(), consumedAt: now.toISOString(), revision, expiresAt: terms.expiresAt };
+  op.authorization = { ...approvalIdentity(), id: randomUUID(), approvedAt: now.toISOString(), consumedAt: now.toISOString(), revision, expiresAt: terms.expiresAt };
   transition(op, "released", "Single-use authorization consumed to release exact unsigned transaction.", now);
+}
+export function authorizationBound(op?:FinancialOperation):boolean {
+  return !!op?.authorization && op.authorization.merchantId===currentMerchantId() && (merchantContext()?op.authorization.actor==="authenticated-merchant" && !!op.authorization.sessionId:op.authorization.actor==="local-cli" || op.authorization.actor==="authenticated-merchant");
 }
 export function approvedLedger(op: FinancialOperation, hash: string, closedAt: string): boolean {
   const ts = Date.parse(closedAt);
-  return !!op.terms && !!op.authorization && op.authorization.revision === op.terms.revision &&
+  return authorizationBound(op) && !!op.terms && !!op.authorization && op.authorization.revision === op.terms.revision &&
     op.terms.hash === hash && Number.isFinite(ts) && ts >= Date.parse(op.authorization.approvedAt) &&
     ts <= Date.parse(op.authorization.expiresAt);
 }

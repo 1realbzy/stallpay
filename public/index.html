@@ -7,6 +7,16 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <section id="auth-panel" class="card">
+      <h1>Merchant sign in</h1><p>Stellar Testnet only. Use an operator-provisioned account.</p>
+      <form id="login-form">
+        <label for="auth-email">Email</label><input id="auth-email" type="email" autocomplete="username" required />
+        <label for="auth-password">Password</label><input id="auth-password" type="password" autocomplete="current-password" required />
+        <button type="submit">Sign in</button>
+      </form><p role="status" id="auth-error"></p>
+    </section>
+    <div id="merchant-app" hidden>
+    <div class="row"><span id="signed-in-merchant"></span><button type="button" id="logout-btn">Sign out</button></div>
     <header class="top">
       <div>
         <p class="eyebrow">Herbert Bempong · Accra · Stellar Testnet</p>
@@ -294,6 +304,7 @@
         It is not a live shop integration and it has no users yet.
       </p>
     </footer>
+    </div>
     <script src="/app.js"></script>
   </body>
 </html>

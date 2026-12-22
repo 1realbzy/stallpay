@@ -1,7 +1,9 @@
+import { initializeMerchantAuth, listMerchantContexts, login, logout, requireMerchant, sessionInfo, type AuthIdentity } from "./merchantAuth.ts";
+import { runWithMerchant } from "./merchantContext.ts";
 import express from "express";
 import { localDemoSecurity, localNotFound, safeHttpError } from "./httpSecurity.ts";
 import path from "node:path";
-import { config, requireSecrets } from "./config.ts";
+import { config } from "./config.ts";
 import {
   approveProposal,
   rejectProposal,
@@ -25,7 +27,7 @@ import { handleMockAnchor, pollMockAnchor } from "./mockAnchor.ts";
 import { loadStore } from "./store.ts";
 import { explorerTxUrl, submitFeeBumpedPayment } from "./stellar.ts";
 
-requireSecrets();
+initializeMerchantAuth();
 
 const app = express();
 app.disable("x-powered-by");
@@ -36,6 +38,13 @@ app.use(express.static(path.join(ROOT_DIR, "public")));
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, network: "testnet", name: "StallPay" });
 });
+
+app.post("/api/auth/login", async (req,res)=>{ await login(req,res); });
+// Everything after the public health/login/static endpoints is scoped to
+// the server-resolved merchant session; query/body/headers never select a tenant.
+app.use(requireMerchant);
+app.get("/api/auth/session",(_req,res)=>sessionInfo(res));
+app.post("/api/auth/logout",(_req,res)=>logout(res));
 
 app.get("/api/dashboard", async (_req, res) => {
   try {
@@ -69,7 +78,7 @@ app.all("/mock-anchor/*splat", async (req, res) => {
   const result = await handleMockAnchor(req.method, url, headers, (req.body ?? {}) as Record<string, unknown>);
   res.setHeader("X-StallPay-Mock", "true");
   if (result.html) res.status(result.status).type("html").send(
-    result.html.replaceAll("<style>", `<style nonce="${res.locals.cspNonce}">`).replaceAll("<script>", `<script nonce="${res.locals.cspNonce}">`)
+    result.html.replace("<head>",`<head><meta name="stallpay-csrf" content="${(res.locals.identity as AuthIdentity).csrf}">`).replaceAll("<style>", `<style nonce="${res.locals.cspNonce}">`).replaceAll("<script>", `<script nonce="${res.locals.cspNonce}">`)
   );
   else res.status(result.status).json(result.body);
 });
@@ -265,11 +274,13 @@ let polling = false;
 const timer = setInterval(() => {
   if (polling) return;
   polling = true;
-  syncPayments()
-    .then(() => runAgentOnce())
-    .then(() => pollMockAnchor())
-    .then(() => refreshOpenCashouts())
-    .catch((error) => console.error("Horizon poll or agent loop failed:", messageOf(error)))
+  (async()=>{
+    for (const merchant of listMerchantContexts()) {
+      try { await runWithMerchant(merchant,async()=>{ await syncPayments(); await runAgentOnce(); await pollMockAnchor(); await refreshOpenCashouts(); }); }
+      catch { console.error("Merchant reconciliation poll failed"); }
+    }
+  })()
+    .catch(()=>console.error("Merchant poll initialization failed"))
     .finally(() => {
       polling = false;
     });
@@ -285,7 +296,9 @@ process.on("SIGTERM", shutdown);
 
 function messageOf(error: unknown): string {
   if (error instanceof Error && error.message.includes("XDR Read Error")) return "Invalid transaction envelope.";
-  return error instanceof Error ? error.message : "Unexpected error";
+  if (!(error instanceof Error)) return "Unexpected error";
+  if (/SQLITE|database|stack|ENOENT|EACCES|secret|token|credential|authorization:|Bearer|\bS[A-Z2-7]{55}\b/i.test(error.message)) return "Request could not be completed safely.";
+  return error.message.slice(0,300);
 }
 
 function wait(ms: number): Promise<void> {

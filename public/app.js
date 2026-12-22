@@ -36,15 +36,15 @@ async function startCashout(event) {
   try {
     const amount = document.getElementById("cashout-amount").value;
     const anchor = document.getElementById("cashout-anchor").value;
-    const previous = JSON.parse(sessionStorage.getItem("stallpay-cashout-request") || "null");
+    const previous = JSON.parse(sessionStorage.getItem("stallpay-cashout-request:"+activeMerchantId) || "null");
     const request = previous?.amount === amount && previous?.anchor === anchor ? previous : { amount, anchor, key: crypto.randomUUID() };
-    sessionStorage.setItem("stallpay-cashout-request", JSON.stringify(request));
+    sessionStorage.setItem("stallpay-cashout-request:"+activeMerchantId, JSON.stringify(request));
     const result = await api("/api/cashouts", {
       method: "POST",
       headers: { "content-type": "application/json", "Idempotency-Key": request.key },
       body: JSON.stringify({ amount, anchor }),
     });
-    sessionStorage.removeItem("stallpay-cashout-request");
+    sessionStorage.removeItem("stallpay-cashout-request:"+activeMerchantId);
     status.textContent = `${result.cashout.mock ? "MOCK anchor" : result.cashout.anchor}: withdrawal ${result.cashout.anchorTxId.slice(0, 8)}… started. Open the anchor form to continue.`;
     await refresh();
   } catch (error) {
@@ -572,12 +572,24 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
+let csrfToken = "";
+let activeMerchantId = "";
+let signedIn = false;
+function showSession(session) {
+  signedIn = Boolean(session);
+  csrfToken = session?.csrfToken || "";
+  activeMerchantId = session?.merchantId || "";
+  document.getElementById("merchant-app").hidden = !signedIn;
+  document.getElementById("auth-panel").hidden = signedIn;
+  document.getElementById("signed-in-merchant").textContent = session?.email || "";
+}
 async function api(url, options = {}) {
   const response = await fetch(url, {
-    headers: { "content-type": "application/json" },
     ...options,
+    headers: { "content-type": "application/json", ...(options.headers || {}), ...(csrfToken ? {"x-csrf-token":csrfToken}: {}) },
   });
   const data = await response.json();
+  if (response.status === 401 && signedIn) { showSession(null); location.reload(); }
   if (!response.ok) throw new Error(data.error || "Request failed");
   return data;
 }
@@ -712,5 +724,22 @@ async function savePolicy(event) {
   }
 }
 
-refresh();
-setInterval(refresh, 5000);
+document.getElementById("login-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const email=document.getElementById("auth-email").value, passwordInput=document.getElementById("auth-password");
+  const password=passwordInput.value; passwordInput.value="";
+  try {
+    await api("/api/auth/login",{method:"POST",body:JSON.stringify({email,password})});
+    // Reload clears any prior merchant state and reads the new server session.
+    location.reload();
+  } catch(error) { document.getElementById("auth-error").textContent=error.message; }
+});
+document.getElementById("logout-btn").addEventListener("click",async()=>{
+  try {await api("/api/auth/logout",{method:"POST"});location.reload();}
+  catch(error){document.getElementById("signed-in-merchant").textContent=error.message;}
+});
+(async()=>{
+  try {showSession(await api("/api/auth/session"));await refresh();}
+  catch {showSession(null);}
+})();
+setInterval(()=>{if(signedIn)refresh();},5000);

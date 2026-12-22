@@ -1,3 +1,4 @@
+import { merchantContext } from "./merchantContext.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -44,7 +45,7 @@ export type MockAnchorState = {
 export const mockAnchorPath = path.join(dataDir, "mock-anchor.json");
 
 export function mockAnchorKeypair(): Keypair {
-  const secret = process.env.ANCHOR_SECRET;
+  const secret = merchantContext()?.anchorSecret ?? process.env.ANCHOR_SECRET;
   if (!secret) throw new Error("Missing ANCHOR_SECRET. Run npm run mock-anchor:setup first.");
   return Keypair.fromSecret(secret);
 }
@@ -234,6 +235,7 @@ export async function handleMockAnchor(
   try {
     if (method === "GET" && route === "/auth") {
       const account = url.searchParams.get("account") ?? "";
+      if (merchantContext() && account !== Keypair.fromSecret(merchantContext()!.merchantSecret).publicKey()) return { status: 403, body: { error: "Wrong merchant account" } };
       const transaction = WebAuth.buildChallengeTx(anchor, account, endpoints.homeDomain, 300, passphrase, webAuthDomain);
       return { status: 200, body: { transaction, network_passphrase: passphrase } };
     }
@@ -241,6 +243,7 @@ export async function handleMockAnchor(
       const xdr = String(body.transaction ?? "");
       const { clientAccountID } = WebAuth.readChallengeTx(xdr, anchor.publicKey(), passphrase, endpoints.homeDomain, webAuthDomain);
       WebAuth.verifyChallengeTxSigners(xdr, anchor.publicKey(), passphrase, [clientAccountID], endpoints.homeDomain, webAuthDomain);
+      if (merchantContext() && clientAccountID !== Keypair.fromSecret(merchantContext()!.merchantSecret).publicKey()) return { status: 403, body: { error: "Wrong merchant account" } };
       const token = `mock.${randomBytes(18).toString("hex")}`;
       await withState((state) => {
         state.tokens[token] = { account: clientAccountID, exp: Date.now() + 60 * 60 * 1000 };
@@ -318,7 +321,7 @@ export function mockAnchorFetch(baseUrl = config.publicUrl): FetchLike {
 // Watches the mock anchor account on Horizon for USDC with a pending memo,
 // then completes the simulated MoMo payout after `delayMs`.
 export async function pollMockAnchor(delayMs = config.mockAnchorPayoutDelayMs): Promise<{ received: number; completed: number }> {
-  if (!process.env.ANCHOR_SECRET) return { received: 0, completed: 0 };
+  if (!(merchantContext()?.anchorSecret ?? process.env.ANCHOR_SECRET)) return { received: 0, completed: 0 };
   const anchor = mockAnchorKeypair().publicKey();
   const server = new Horizon.Server(config.horizonUrl);
   return withState(async (state) => {
@@ -365,7 +368,7 @@ ${submitted ? `<p>Review and approve this transaction in StallPay before sending
 <label>Mobile money number (use a test number)<input name="momoNumber" placeholder="0240000000"></label>
 <button type="submit">Continue (MOCK)</button><p id="msg"></p></form>
 <script>document.getElementById('f').addEventListener('submit',async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));
-const r=await fetch('webapp/submit',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(d)});const j=await r.json();
+const r=await fetch('webapp/submit',{method:'POST',headers:{'content-type':'application/json','x-csrf-token':document.querySelector('meta[name=stallpay-csrf]').content},body:JSON.stringify(d)});const j=await r.json();
 if(!r.ok){document.getElementById('msg').textContent=j.error;return;}location.reload();});</script>`}
 </body></html>`;
 }
