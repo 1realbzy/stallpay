@@ -2,14 +2,14 @@ import { randomUUID } from "node:crypto";
 import { loadStore } from "../src/store.ts";
 import { Keypair, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
 import { config, requireSecrets } from "../src/config.ts";
-import { approveCashout, refreshCashout, startCashout, type AnchorChoice } from "../src/cashout.ts";
+import { approveCashout, publicCashout, refreshCashout, startCashout, type AnchorChoice } from "../src/cashout.ts";
 import { mockAnchorFetch, pollMockAnchor } from "../src/mockAnchor.ts";
 import { loadProofs } from "../src/proofs.ts";
 import { explorerTxUrl, horizon, loadBalances, merchantKeypair } from "../src/stellar.ts";
 
 // Cash-out walk-through with the MOCK anchor (default) or SDF's test anchor:
-//   npm run demo:cashout                 MOCK anchor, MOCK MTN MoMo payout
-//   npm run demo:cashout -- --testanchor testanchor.stellar.org (fill its web form when asked)
+//   npm run demo:cashout -- --approve-test-transaction       MOCK simulated payout
+//   npm run demo:cashout -- --testanchor --approve-test-transaction (fill its web form when asked)
 // The payment to the anchor is a real testnet USDC payment. This script signs it
 // to stand in for the seller's wallet; StallPay itself never signs it.
 requireSecrets();
@@ -39,6 +39,7 @@ for (let i = 0; i < 100 && record.status !== "pending_user_transfer_start"; i +=
   await wait(3000);
   record = await refreshCashout(record.id);
 }
+if (record.status !== "pending_user_transfer_start" || !record.paymentPlan) throw new Error("No reviewable plan. Reconcile this withdrawal before retrying.");
 const t = record.transaction as Record<string, string>;
 console.log(`3. Anchor waits for funds: ${t.amount_in} USDC to ${t.withdraw_anchor_account} memo ${t.withdraw_memo} (${t.withdraw_memo_type}); fee ${t.amount_fee}; out ${t.amount_out} ${t.amount_out_asset}`);
 console.log(`   StallPay prepared the unsigned payment (SEP-7 tx link ready).`);
@@ -48,6 +49,7 @@ const op = (await loadStore()).financialOperations?.find((o) => o.id === record.
 if (!op?.terms || !process.argv.includes("--approve-test-transaction")) throw new Error("Review the terms, then use the app approval workflow. Automatically signing requires --approve-test-transaction in this Testnet-only demo.");
 record = await approveCashout(record.id, op.terms.revision);
 // TEST ONLY: stand in for the seller's wallet.
+await wait(1200); // Ledger timestamps have second resolution.
 const tx = TransactionBuilder.fromXDR(record.paymentPlan!.xdr, Networks.TESTNET);
 tx.sign(Keypair.fromSecret(config.merchantSecret));
 const sent = await horizon().submitTransaction(tx);
@@ -59,11 +61,12 @@ for (let i = 0; i < 100 && !["completed", "error", "refunded"].includes(record.s
   const before = record.status;
   record = await refreshCashout(record.id);
   if (record.status !== before) console.log(`   status -> ${record.status}`);
+  if (record.status === "unknown_settlement" && record.transaction?.status === "completed") break;
 }
-const final = record.transaction as Record<string, string>;
-console.log(`5. Final: ${record.status}. stellar_transaction_id ${final.stellar_transaction_id}; payout ref ${final.external_transaction_id ?? "-"}`);
-console.log(`   Memo check: ${record.memoCheck?.ok ? "on-chain memo matches withdraw_memo" : JSON.stringify(record.memoCheck)}`);
-if (final.message) console.log(`   Anchor message: ${final.message}`);
+const view = publicCashout(record, (await loadStore()).financialOperations);
+console.log(`5. Final: ${view.status}. payout ref ${view.transaction?.external_transaction_id ?? "-"}`);
+console.log(`   Ledger check: ${record.memoCheck?.ok ? "approved payment matches ledger" : "not verified"}`);
+if (view.status !== "completed") console.log("Settlement is unverified. Do not send another payment; reconcile first.");
 console.log("History:");
 for (const h of record.history) console.log(`   ${h.at}  ${h.status}${h.stellarTxId ? "  " + h.stellarTxId : ""}`);
 console.log("Proof rows:");

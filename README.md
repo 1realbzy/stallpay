@@ -22,7 +22,7 @@ StallPay's answer is an exception ledger: every invoice has a unique reference o
 - Matches a payment to an invoice by memo, asset and amount. A payment in the wrong asset, or a "USDC" from any other issuer, stays unmatched with a stated reason.
 - Gives every invoice its own muxed (M...) address under the merchant account. A payment to that address matches the invoice by muxed id even with no memo; the SP- memo still works as before.
 - Can pay the network fee for a customer's payment to the merchant (fee-bump), and can create a seller account with 0 XLM whose reserves and USDC trustline the merchant sponsors.
-- When the seller sends a refund from their own wallet (memo `RF-<invoice memo>`), sync marks the refund proposal completed, links the payout proof, and takes the refund off what the invoice counts as paid.
+- When the seller sends the exact approved refund from their own wallet, sync verifies the ledger evidence, completes the proposal, links the payout proof, and adjusts the invoice balance. Unapproved or mismatched outgoing transfers remain unreconciled.
 - Has a **MOCK** cash-out to mobile money: a SEP-24-style withdrawal where the seller sends real testnet USDC to a mock anchor, which then pretends to pay a MoMo number. No real mobile money moves. The same client also works against SDF's real test anchor (`testanchor.stellar.org`), which pays out to a fake bank account.
 - Keeps a payment proof log in `data/proofs.json`: hash, explorer link, ledger, memo, asset, amount, status and timestamps for every payment it syncs, and every cash-out status.
 - After confirm, generates a short WhatsApp reply to paste back into the existing chat (items, GHS total, amount, memo, SEP-7 link, and a note about the QR), with a copy button. StallPay does not send WhatsApp messages itself.
@@ -39,7 +39,7 @@ The original design, risks and Build Week plan are in [SPEC.md](./SPEC.md).
 | Stablecoin invoices | Circle testnet USDC, trustlines, asset + issuer checks | `src/assets.ts`, `src/matcher.ts` |
 | One address per invoice | Muxed accounts (M addresses, `to_muxed_id`) | `src/muxed.ts`, `src/matcher.ts` |
 | Sellers with no XLM | Sponsored reserves (`beginSponsoringFutureReserves` / `endSponsoringFutureReserves`) and fee-bump transactions | `src/sponsorship.ts`, `src/stellar.ts` |
-| Refunds | Unsigned payment XDR + SEP-7 `tx` link for the seller to sign; `RF-` memo closes the refund | `src/refunds.ts`, `src/agent.ts` |
+| Refunds | Unsigned XDR + SEP-7 only after exact, expiring approval; matching approved ledger payment closes refund | `src/refunds.ts`, `src/agent.ts` |
 | Cash-out | [SEP-10](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md) auth, [SEP-24](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0024.md) interactive withdraw, SEP-1 `stellar.toml` discovery; MOCK anchor plus SDF's test anchor | `src/sep24.ts`, `src/mockAnchor.ts`, `src/cashout.ts` |
 
 Everything runs on Stellar **Testnet** with `@stellar/stellar-sdk` v16. There are no Soroban contracts in this project.
@@ -88,7 +88,7 @@ A background loop observes new Testnet payments, decides an action for each exce
 - **Unmatched:** ranks likely invoices by amount, time and sender history, with a stated reason.
 - **Paid in full:** proposes marking the invoice settled and drafts a thank-you receipt.
 
-Every action waits in a pending-approval queue. Approval is required for messages by default and **cannot be turned off for anything that moves money**. The agent holds no key that can move funds; the seller signs refunds and cash-out payments in their own wallet. Nothing is sent or submitted automatically.
+Every action waits in a pending-approval queue. Approval is required for messages by default and **cannot be turned off for anything that moves money**. The agent does not sign refunds or cash-out payments; the seller signs them in their own wallet. Local demo keys are still used by other explicit Testnet helpers. Nothing is sent or submitted automatically.
 
 ## Requirements
 
@@ -115,7 +115,7 @@ Then open http://localhost:3000.
 2. `npm test` and `npm run typecheck` (no network needed).
 3. `npm run demo`: resets the local ledger, creates invoices and sends real testnet XLM payments (exact, short, over, no memo), then runs the agent. It prints stellar.expert links.
 4. USDC: `npm run trustline`, then fund the buyer with testnet USDC from the [Circle faucet](https://faucet.circle.com) (manual), then `npm run demo:usdc`.
-5. Muxed, sponsorship, fee-bump, refund: `npm run sponsor-seller`, then `npm run demo:step2` (needs about 7 testnet USDC on the buyer).
+5. Muxed, sponsorship, fee-bump, refund: `npm run sponsor-seller`, then `npm run demo:step2 -- --approve-test-transaction` (needs about 7 testnet USDC on the buyer).
 6. MOCK cash-out: `npm run mock-anchor:setup`, then `npm run demo:cashout` (needs 2 testnet USDC on the merchant). Add `-- --testanchor` to try SDF's test anchor (you fill its web form in a browser).
 7. `npm start` and open http://localhost:3000 to do the same from the dashboard.
 
@@ -163,14 +163,14 @@ npm run demo:usdc
 npm run sponsor-seller
 
 # Step 2 walk-through: muxed payment with no memo, fee-bumped payment, refund closing its proposal
-npm run demo:step2
+npm run demo:step2 -- --approve-test-transaction
 
 # Give the MOCK anchor its own testnet account + USDC trustline (once)
 npm run mock-anchor:setup
 
 # Cash-out walk-through: MOCK anchor by default, or SDF's test anchor
-npm run demo:cashout
-npm run demo:cashout -- --testanchor
+npm run demo:cashout -- --approve-test-transaction
+npm run demo:cashout -- --testanchor --approve-test-transaction
 
 # Type-check
 npm run typecheck
@@ -221,13 +221,9 @@ Costs to keep in mind: each sponsored account locks 1 XLM (2 base reserves) and 
 
 ## Refunds closing their proposal
 
-StallPay still never signs or submits a refund. When sync sees an outgoing payment from the merchant with memo `RF-<invoice memo>` in the invoice's asset, it:
+StallPay still never signs or submits a refund. The seller reviews the amount, exact asset and destination, then approves the transaction revision before the app releases the unsigned envelope. The authorization is single-use and expires with the transaction. Sync marks a refund complete only when the successful ledger payment matches the approved hash, sender, recipient, asset, amount, memo and authorization window, and has not already been reconciled.
 
-- marks the matching refund proposal `completed`, with the refund tx hash and a link to its payout proof;
-- adds the amount to the invoice's `refundedXlm`, so an overpaid invoice that was refunded in full counts as paid;
-- after a partial refund, lets the agent propose a refund for what is left.
-
-Payouts already in the proof log are replayed on sync, so refunds sent before this existed are picked up too. In `npm run demo:step2`, the script signs the agent's unsigned refund with the merchant key to stand in for the seller's wallet. That is test code only; the app never does it.
+An unmatched, partial, excessive or unapproved outgoing refund is preserved as `refund_unreconciled`; it is not silently credited to the invoice or marked complete. Historical payout proofs without exact approval remain subject to reconciliation. In `npm run demo:step2 -- --approve-test-transaction`, the script explicitly approves and signs the exact refund with disposable Testnet keys to stand in for the seller's wallet. That is test code only; the app never signs it.
 
 ## Cash-out to mobile money (MOCK anchor)
 
@@ -237,21 +233,23 @@ It follows the [SEP-24](https://github.com/stellar/stellar-protocol/blob/master/
 
 1. StallPay signs in to the anchor with SEP-10 (challenge transaction signed by the merchant key; this only proves who is asking, it moves no funds) and reads `GET /info`.
 2. `POST /transactions/withdraw/interactive` returns a URL for the anchor's own form. The seller opens it and enters the amount and a mobile money network and number. The MOCK form says MOCK at the top; the number is only stored masked.
-3. The anchor moves to `pending_user_transfer_start` and gives the account to pay, the memo, `amount_in`, `amount_fee` and `amount_out`. StallPay turns that into an **unsigned** USDC payment (XDR and SEP-7) for the seller to sign in their own wallet. StallPay does not sign it.
+3. The anchor moves to `pending_user_transfer_start` and gives the account to pay, the memo, `amount_in`, `amount_fee` and `amount_out`. StallPay builds an exact **unsigned** USDC plan. The seller must review and approve its immutable revision before the XDR/SEP-7 is released. StallPay does not sign it.
 4. The seller's payment is a real testnet transaction. The mock anchor watches its account on Horizon, matches the payment by memo, moves to `pending_anchor`, then after a few seconds (`MOCK_ANCHOR_PAYOUT_DELAY_MS`, default 3000) to `completed` with a `MOCK-MOMO-...` reference.
-5. StallPay polls `GET /transaction` and records each status.
+5. StallPay polls `GET /transaction` and records each status; it reports completed only after exact approved ledger evidence and independent simulated payout evidence agree.
 
 The mock anchor is served by the same app under `/mock-anchor/` (every response there has `X-StallPay-Mock: true`, and every status message starts with "MOCK"). Its account is a separate testnet account (`ANCHOR_SECRET`, created by `npm run mock-anchor:setup`). Limits are 1 to 20 USDC, the fee is a flat 0.1 USDC, and the GHS amount uses the demo `GHS_PER_USDC` rate, not a market rate.
 
-**Memo check.** Once the anchor reports a `stellar_transaction_id`, StallPay loads that transaction from Horizon and checks its memo, destination, asset and amount against what the anchor asked for, and shows the result. This follows the advice from SDF office hours to check that the memo on the `stellar_transaction_id` matches.
+**Memo check.** Once the anchor reports a `stellar_transaction_id`, StallPay loads that transaction from Horizon and checks the exact hash, source, memo/type, destination, asset, amount and authorization window against the original approved transaction, not mutable provider fields. This follows the advice from SDF office hours to check that the memo on the `stellar_transaction_id` matches.
 
 **Proof log.** Each status change adds a `cashout` row to the proof log: time, anchor transaction id, amount, memo and, from `pending_anchor` on, the Stellar transaction hash. Mock rows say MOCK in their detail.
 
-**Real test anchor.** Choosing `testanchor.stellar.org` (dashboard select, or `npm run demo:cashout -- --testanchor`) runs the same client against SDF's reference anchor. On 27 Nov 2026 SEP-10, SEP-24 withdraw, the payment with its id memo, and the status sequence up to `completed` all worked on testnet. Its form asks for bank details (any test values work), not mobile money, and it reports the fee in a different field, so the fee may show blank.
+**Real test anchor.** Choosing `testanchor.stellar.org` (dashboard select, or `npm run demo:cashout -- --testanchor --approve-test-transaction`) runs the same client against SDF's reference anchor. On 27 Nov 2026 SEP-10, SEP-24 withdraw, the payment with its id memo, and the status sequence up to `completed` all worked on testnet. Its form asks for synthetic bank details, not mobile money, and it reports the fee in a different field. The current V2 safety gate treats external provider-reported completion as unknown until independent payout evidence exists; the earlier live reference run is not V2 settlement proof.
 
-In `npm run demo:cashout` the script fills the MOCK form for you and then signs the anchor payment with the merchant key, to stand in for the seller's wallet. That is test code only. With `--testanchor` you fill SDF's form yourself in a browser when the script prints the link.
+In `npm run demo:cashout -- --approve-test-transaction` the script fills the MOCK form for you and then signs the anchor payment with the merchant key, to stand in for the seller's wallet. That is test code only. With `--testanchor` you fill SDF's form yourself in a browser when the script prints the link.
 
-Current limits: the cash-out is from the merchant account (not the sponsored seller account); there is no rate limit on the cash-out endpoints; no real anchor for Ghana is wired in.
+Current limits: cash-out is from the merchant account (not the sponsored seller account). SeevCash remains disabled pending verified Testnet access. No real Ghana anchor is wired in. The app is loopback-only, not an authenticated merchant or multi-tenant service. The single-host file store is durable but not a production database.
+
+The cash-out API requires a stable `Idempotency-Key` header (16–128 letters/digits/underscore/hyphen) on `POST /api/cashouts`. Repeat the same key and exact terms to recover a lost response; do not create a new key to repeat an ambiguous start. `POST /api/cashouts/:id/approve` accepts the current review revision. A changed provider quote cannot replace an approved plan. See [V2 hardening verification](docs/v2-hardening-verification.md) for the local security boundary and remaining gates.
 
 ## Payment proof log
 

@@ -1,6 +1,6 @@
 import { Keypair, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
 import { SAMPLE_ORDER } from "../src/sample.ts";
-import { runAgentOnce } from "../src/agent.ts";
+import { approveProposal, runAgentOnce } from "../src/agent.ts";
 import { config, requireSecrets } from "../src/config.ts";
 import { createInvoice, simulateBuyerPayment, syncPayments } from "../src/invoices.ts";
 import { loadProofs } from "../src/proofs.ts";
@@ -21,6 +21,9 @@ import { loadStore } from "../src/store.ts";
 //      seller's wallet and signs it) -> sync marks the proposal completed
 // Needs: npm run trustline, faucet USDC on the buyer, npm run sponsor-seller.
 requireSecrets();
+if (!process.argv.includes("--approve-test-transaction")) {
+  throw new Error("This disposable Testnet demo signs a refund. Run with --approve-test-transaction to explicitly authorize the test workflow.");
+}
 const sellerSecret = process.env.SELLER_SECRET;
 if (!sellerSecret) {
   console.error("Run `npm run sponsor-seller` first.");
@@ -90,7 +93,12 @@ await syncUntil(
 let proposal = (await loadStore()).proposals.find((p) => p.type === "propose_refund" && p.invoiceId === c.id)!;
 console.log(`   Agent proposed an unsigned refund of ${proposal.refund?.amountXlm} ${proposal.refund?.asset}, status ${proposal.status}`);
 // TEST ONLY: stand in for the seller signing in their own wallet. StallPay itself never signs refunds.
-const refundTx = TransactionBuilder.fromXDR(proposal.refund!.xdr!, Networks.TESTNET);
+if (!proposal.approvalRevision) throw new Error("Exact refund revision unavailable.");
+proposal = await approveProposal(proposal.id, { revision: proposal.approvalRevision });
+if (!proposal.refund?.xdr) throw new Error("Refund approval did not release the verified envelope.");
+// Ledger timestamps have second resolution; avoid same-second ambiguity.
+await wait(1200);
+const refundTx = TransactionBuilder.fromXDR(proposal.refund.xdr, Networks.TESTNET);
 refundTx.sign(Keypair.fromSecret(config.merchantSecret));
 const sent = await horizon().submitTransaction(refundTx);
 console.log(`   Refund signed outside StallPay and sent: ${explorerTxUrl(sent.hash)}`);
