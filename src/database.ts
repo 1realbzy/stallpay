@@ -4,11 +4,13 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { currentMerchantId, merchantContext } from "./merchantContext.ts";
+import { assertAuditKey, initializeAuditChain, verifyAuditIntegrity, appendFinancialDomainAudit, appendRecoveryAudit } from "./auditIntegrity.ts";
+import { assertCurrentKeyVersion } from "./keyring.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const databaseDir = process.env.STALLPAY_DATA_DIR ? path.resolve(process.env.STALLPAY_DATA_DIR) : path.join(root, "data");
 export const databasePath = path.join(databaseDir, "stallpay.sqlite");
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export type Domain = "store" | "proofs" | "mock";
 type Entry = { kind:string; id:string; value:unknown };
 export type DomainSnapshot = { version:number; metadata:Record<string,unknown>; entries:Entry[] };
@@ -31,7 +33,7 @@ export function withImmediateTransaction<T>(db:DatabaseSync, fn:()=>T):T {
   }
 }
 
-function migrateSchema(db:DatabaseSync) {
+function migrateSchema(db:DatabaseSync,allowLegacyAuditBootstrap=false) {
   withImmediateTransaction(db, () => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS stallpay_schema_version (
@@ -39,6 +41,12 @@ function migrateSchema(db:DatabaseSync) {
       ) STRICT;
     `);
     const row = db.prepare("SELECT version FROM stallpay_schema_version WHERE singleton=1").get() as {version:number}|undefined;
+    if(row?.version===1){
+      if(!allowLegacyAuditBootstrap)throw new Error("Legacy schema requires explicit audit bootstrap. Stop writers, preserve a backup, review legacy history and use db migrate-audit.");
+      initializeAuditChain(db,true);
+      db.prepare("UPDATE stallpay_schema_version SET version=? WHERE singleton=1").run(SCHEMA_VERSION);
+      return;
+    }
     if (row && row.version !== SCHEMA_VERSION) throw new Error("Unsupported StallPay database schema version; use the matching release.");
     if (row) return;
     db.exec(`
@@ -76,12 +84,14 @@ function migrateSchema(db:DatabaseSync) {
       CREATE UNIQUE INDEX cashout_provider_unique ON merchant_records(
         merchant_id, json_extract(payload,'$.anchor'), json_extract(payload,'$.anchorTxId'))
        WHERE domain='store' AND kind='cashouts';
-      INSERT INTO stallpay_schema_version VALUES(1,1);
+      INSERT INTO stallpay_schema_version VALUES(1,2);
     `);
+    initializeAuditChain(db,false);
   });
 }
 
-export function openDatabase():DatabaseSync {
+function openDatabaseInternal(allowLegacyAuditBootstrap=false):DatabaseSync {
+  assertAuditKey();
   mkdirSync(databaseDir,{recursive:true,mode:0o700});
   // Restrictive mode at creation, not just after SQLite opens the file.
   const existing=lstatSync(databasePath,{throwIfNoEntry:false});
@@ -91,9 +101,18 @@ export function openDatabase():DatabaseSync {
   const db = new DatabaseSync(databasePath);
   try {
     db.exec("PRAGMA busy_timeout=10000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-    migrateSchema(db);
+    migrateSchema(db,allowLegacyAuditBootstrap);
+    verifyAuditIntegrity(db);
     return db;
   } catch(error) { db.close(); throw error; }
+}
+
+export function openDatabase():DatabaseSync { return openDatabaseInternal(); }
+export function migrateLegacyAuditDatabase():void {
+  const existing=lstatSync(databasePath,{throwIfNoEntry:false});
+  if(!existing||!existing.isFile()||existing.isSymbolicLink())throw new Error("Existing regular legacy database required.");
+  const db=openDatabaseInternal(true);
+  try {verifyAuditIntegrity(db);}finally{db.close();}
 }
 
 function readInTransaction(db:DatabaseSync,merchant:string,domain:Domain):DomainSnapshot {
@@ -107,7 +126,7 @@ export function readDomain(domain:Domain, merchant=currentMerchantId()):DomainSn
   const db=openDatabase();
   try {
     db.exec("BEGIN");
-    try { requireRuntimeScope(db,merchant); const snapshot=readInTransaction(db,merchant,domain); db.exec("COMMIT"); return snapshot; }
+    try { verifyAuditIntegrity(db); requireRuntimeScope(db,merchant); const snapshot=readInTransaction(db,merchant,domain); db.exec("COMMIT"); return snapshot; }
     catch(error) { db.exec("ROLLBACK"); throw error; }
   } finally { db.close(); }
 }
@@ -121,6 +140,10 @@ function requireRuntimeScope(db:DatabaseSync, merchant:string):void {
   if(!active && merchant==="local-demo" && tableExists(db,"merchant_accounts") &&
      db.prepare("SELECT 1 FROM merchant_accounts WHERE id=?").get(merchant))
     throw new Error("Enrolled merchant requires explicit authenticated context.");
+}
+function requireRuntimeWriteKeyVersion(db:DatabaseSync,merchant:string):void {
+  if(tableExists(db,"stallpay_key_state") && tableExists(db,"merchant_accounts") &&
+      db.prepare("SELECT 1 FROM merchant_accounts WHERE id=?").get(merchant))assertCurrentKeyVersion(db);
 }
 function tableExists(db:DatabaseSync,name:string):boolean {
   return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
@@ -174,14 +197,17 @@ export function assertRecoveryCleared():void {
   if(!existing)return;
   if(!existing.isFile() || existing.isSymbolicLink())throw new Error("Database path must be a regular file.");
   const db=new DatabaseSync(databasePath,{readOnly:true});
-  try {db.exec("PRAGMA busy_timeout=10000");requireRecovered(db);}finally{db.close();}
+  try {db.exec("PRAGMA busy_timeout=10000");verifyAuditIntegrity(db);requireRecovered(db);}finally{db.close();}
 }
 export function acknowledgeRecovery():void {
   const db=openDatabase();
   try {
     withImmediateTransaction(db,()=>{
-      const changed=db.prepare("UPDATE stallpay_recovery_state SET cleared_at=? WHERE singleton=1 AND cleared_at IS NULL").run(Date.now()).changes;
+      verifyAuditIntegrity(db);
+      const now=Date.now();
+      const changed=db.prepare("UPDATE stallpay_recovery_state SET cleared_at=? WHERE singleton=1 AND cleared_at IS NULL").run(now).changes;
       if(!changed)throw new Error("No pending recovery reconciliation.");
+      appendRecoveryAudit(db,"acknowledged",{acknowledgedAt:now});
     });
   }finally{db.close();}
 }
@@ -200,11 +226,12 @@ function replaceInTransaction(db:DatabaseSync,merchant:string,domain:Domain,vers
     insert.run(merchant,domain,entry.kind,entry.id,position,JSON.stringify(entry.value));
     positions.set(entry.kind,position+1);
   }
+  appendFinancialDomainAudit(db,merchant,domain);
 }
 export function writeDomain(domain:Domain,version:number,metadata:Record<string,unknown>,entries:Entry[],merchant=currentMerchantId()):void {
   merchantId(merchant);
   const db=openDatabase();
-  try { withImmediateTransaction(db,()=>{requireRuntimeScope(db,merchant);replaceInTransaction(db,merchant,domain,version,metadata,entries);}); }
+  try { withImmediateTransaction(db,()=>{verifyAuditIntegrity(db);requireRuntimeScope(db,merchant);requireRuntimeWriteKeyVersion(db,merchant);replaceInTransaction(db,merchant,domain,version,metadata,entries);verifyAuditIntegrity(db);}); }
   finally { db.close(); }
 }
 
@@ -215,9 +242,12 @@ export function importDomains(merchant:string,domains:{domain:Domain;metadata:Re
   const db=openDatabase();
   try {
     withImmediateTransaction(db,()=>{
+      verifyAuditIntegrity(db);
+      requireRuntimeWriteKeyVersion(db,merchant);
       if (db.prepare("SELECT 1 FROM merchant_domains WHERE merchant_id=? LIMIT 1").get(merchant)) throw new Error("Target merchant already has financial data; migration refuses to overwrite.");
       validateOwnership(migrationWalletInTransaction(db,merchant));
       for(const d of domains) replaceInTransaction(db,merchant,d.domain,0,d.metadata,d.entries,true);
+      verifyAuditIntegrity(db);
     });
   } finally { db.close(); }
 }
@@ -240,7 +270,8 @@ export function verifyDatabase(file:string) {
     const rows=db.prepare("PRAGMA integrity_check").all();
     if(rows.length!==1 || Object.values(rows[0])[0]!=="ok" || db.prepare("PRAGMA foreign_key_check").all().length) throw new Error("SQLite integrity or foreign-key check failed.");
     const version=db.prepare("SELECT version FROM stallpay_schema_version WHERE singleton=1").get() as {version:number}|undefined;
-    if(version?.version!==SCHEMA_VERSION || !["merchant_domains","merchant_records","stallpay_recovery_state"].every(name=>tableExists(db,name))) throw new Error("Backup schema version or required tables mismatch.");
+    if(version?.version!==SCHEMA_VERSION || !["merchant_domains","merchant_records","stallpay_recovery_state","stallpay_audit_meta","stallpay_audit_chain"].every(name=>tableExists(db,name))) throw new Error("Backup schema version or required tables mismatch.");
+    verifyAuditIntegrity(db);
   } finally { db.close(); }
 }
 
@@ -283,9 +314,12 @@ export function restoreDatabase(source:string,destination:string):void {
       restored.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;");
       withImmediateTransaction(restored,()=>{
         // Sessions that were revoked after the backup must not be resurrected.
+        verifyAuditIntegrity(restored);
         const now=Date.now();
         if(tableExists(restored,"merchant_sessions"))restored.prepare("UPDATE merchant_sessions SET revoked_at=COALESCE(revoked_at,?)").run(now);
         restored.prepare("INSERT INTO stallpay_recovery_state(singleton,restored_at,cleared_at) VALUES(1,?,NULL) ON CONFLICT(singleton) DO UPDATE SET restored_at=excluded.restored_at,cleared_at=NULL").run(now);
+        appendRecoveryAudit(restored,"restored",{restoredAt:now});
+        verifyAuditIntegrity(restored);
       });
     }finally{restored.close();}
     verifyDatabase(temporary);

@@ -84,6 +84,10 @@ function domainDigest(db:DatabaseSync,header:DomainHeader):string {
 function domainPayload(db:DatabaseSync,header:DomainHeader) {
   return {merchantId:header.merchant_id,domain:header.domain,revision:header.revision,digest:domainDigest(db,header)};
 }
+function recoveryDigest(db:DatabaseSync):string|null {
+  const row=db.prepare("SELECT restored_at,cleared_at FROM stallpay_recovery_state WHERE singleton=1").get();
+  return row?digest(row):null;
+}
 function authPayload(row:AuditRow) {
   // Keep only the ID and digest in the chain. The mirrored auth audit table
   // contains already-allowlisted route template/action and outcome.
@@ -107,6 +111,8 @@ export function initializeAuditChain(db:DatabaseSync,legacy:boolean):void {
   append(db,"genesis",{legacyBootstrap:legacy},false);
   for(const header of domainHeaders(db))append(db,"legacy-domain",domainPayload(db,header),false);
   for(const row of authRows(db))append(db,"legacy-auth",authPayload(row),false);
+  const recovery=recoveryDigest(db);
+  if(recovery)append(db,"recovery",{action:"legacy-snapshot",stateDigest:recovery},false);
 }
 
 export function appendFinancialDomainAudit(db:DatabaseSync,merchantId:string,domain:string):void {
@@ -132,13 +138,14 @@ export function appendMerchantAudit(db:DatabaseSync,input:MerchantAuditInput):vo
 }
 
 export function appendRecoveryAudit(db:DatabaseSync,action:"restored"|"acknowledged",details:Record<string,unknown>):void {
-  append(db,"recovery",{action,...details});
+  append(db,"recovery",{action,...details,stateDigest:recoveryDigest(db)});
 }
 
 function verifyInside(db:DatabaseSync) {
   const chain=verifyRows(db);
   const domains=new Map<string,{digest:string;revision:number}>();
   const auth=new Map<string,string>();
+  let recovery:string|null=null;
   for(const row of chain.rows){
     const p=JSON.parse(row.payload) as Record<string,unknown>;
     if(row.kind==="domain"||row.kind==="legacy-domain"){
@@ -151,7 +158,10 @@ function verifyInside(db:DatabaseSync) {
     }else if(row.kind==="auth"||row.kind==="legacy-auth"){
       if(typeof p.id!=="string"||typeof p.digest!=="string"||!HEX.test(p.digest)||auth.has(p.id))throw new Error("Invalid mirrored auth audit record.");
       auth.set(p.id,p.digest);
-    }else if(row.kind!=="genesis"&&row.kind!=="recovery")throw new Error("Unknown audit entry kind.");
+    }else if(row.kind==="recovery"){
+      if(typeof p.stateDigest!=="string"||!HEX.test(p.stateDigest))throw new Error("Invalid recovery audit entry.");
+      recovery=p.stateDigest;
+    }else if(row.kind!=="genesis")throw new Error("Unknown audit entry kind.");
   }
   for(const header of domainHeaders(db)){
     const key=JSON.stringify([header.merchant_id,header.domain]);
@@ -165,6 +175,7 @@ function verifyInside(db:DatabaseSync) {
     auth.delete(row.id);
   }
   if(auth.size)throw new Error("Mirrored auth audit row missing from database.");
+  if(recovery!==recoveryDigest(db))throw new Error("Recovery fence does not match authenticated audit history.");
   return {chainId:chain.chainId,sequence:chain.sequence,tailMac:chain.tailMac};
 }
 export function verifyAuditIntegrity(db:DatabaseSync):{chainId:string;sequence:number;tailMac:string} {
