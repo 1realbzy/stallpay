@@ -26,8 +26,8 @@ function oldCipher(plain:string,id:string,slot:string):string{
   const body=Buffer.concat([c.update(plain,"utf8"),c.final()]);
   return [nonce,c.getAuthTag(),body].map(b=>b.toString("base64url")).join(".");
 }
-function fixture():DatabaseSync{
-  const db=new DatabaseSync(path.join(dir,"fixture.sqlite"));
+function fixture(external=false):DatabaseSync{
+  const db=new DatabaseSync(path.join(dir,external?"external-fixture.sqlite":"fixture.sqlite"));
   db.exec(`
     CREATE TABLE merchant_accounts(id TEXT PRIMARY KEY,merchant_key TEXT,buyer_key TEXT,anchor_key TEXT,merchant_public TEXT,buyer_public TEXT,anchor_public TEXT);
     CREATE TABLE merchant_principals(id TEXT PRIMARY KEY,merchant_id TEXT,totp_secret TEXT);
@@ -37,7 +37,7 @@ function fixture():DatabaseSync{
     CREATE TABLE merchant_domains(merchant_id TEXT,domain TEXT,revision INTEGER,metadata TEXT,PRIMARY KEY(merchant_id,domain));
     CREATE TABLE merchant_records(merchant_id TEXT,domain TEXT,kind TEXT,record_id TEXT,position INTEGER,payload TEXT,PRIMARY KEY(merchant_id,domain,kind,record_id));
   `);
-  db.prepare("INSERT INTO merchant_accounts VALUES(?,?,?,?,?,?,?)").run(merchant,oldCipher(wallet.secret(),merchant,"merchant"),oldCipher(buyer.secret(),merchant,"buyer"),oldCipher(anchor.secret(),merchant,"anchor"),wallet.publicKey(),buyer.publicKey(),anchor.publicKey());
+  db.prepare("INSERT INTO merchant_accounts VALUES(?,?,?,?,?,?,?)").run(merchant,external?"external:v1":oldCipher(wallet.secret(),merchant,"merchant"),oldCipher(buyer.secret(),merchant,"buyer"),oldCipher(anchor.secret(),merchant,"anchor"),wallet.publicKey(),buyer.publicKey(),anchor.publicKey());
   db.prepare("INSERT INTO merchant_principals VALUES(?,?,?)").run(principal,merchant,oldCipher(totp,merchant,`mfa:${principal}`));
   db.prepare("INSERT INTO merchant_sessions VALUES(?,NULL)").run("active-session");
   db.prepare("INSERT INTO merchant_domains VALUES(?,?,?,?)").run(merchant,"store",1,"{}");
@@ -125,4 +125,22 @@ it("migrates v1 key material, rolls back a failed rotation, rotates all credenti
     assert.ok(verifyAuditIntegrity(db).sequence>oldAudit.sequence);
     assert.equal(secrets(db).revision,3);
   } finally{db.close();}
+});
+
+it("rotates mock and identity credentials without importing or replacing a public-only merchant wallet",()=>{
+  setLegacy();const db=fixture(true);
+  try{
+    initializeKeyring(db);
+    const expected={wallets:2,providerCredentials:2,mfaSecrets:1,merchants:1};
+    assert.deepEqual(verifyKeyInventory(db),expected);
+    const prepared=path.join(dir,"external-keys.json");prepareKeyringFile(prepared,"pilot2");
+    delete process.env.STALLPAY_MASTER_KEY;process.env.STALLPAY_KEYRING_FILE=prepared;process.env.STALLPAY_KEY_VERSION="legacy";
+    const prior=verifyAuditIntegrity(db);
+    assert.deepEqual(rotateEncryptionKeys(db,"pilot2"),expected);
+    process.env.STALLPAY_KEY_VERSION="pilot2";
+    const row=db.prepare("SELECT merchant_key,merchant_public FROM merchant_accounts").get();
+    assert.equal(row?.merchant_key,"external:v1");assert.equal(row?.merchant_public,wallet.publicKey());
+    assert.equal(secrets(db).wallet,"external:v1");assert.ok(secrets(db).revoked);
+    assert.deepEqual(verifyKeyInventory(db),expected);assert.ok(verifyAuditIntegrity(db).sequence>prior.sequence);
+  }finally{db.close();}
 });

@@ -14,12 +14,15 @@ keys, even imported ones.
 Use the supported Node version, the same protected data directory, and the
 same keyring and audit key throughout provisioning and application startup.
 Set `STALLPAY_PROVISION_EMAIL` and `STALLPAY_PROVISION_PASSWORD` using
-the protected process environment. Run
+the protected operator environment. For supervised merchant testing, set
+`STALLPAY_MERCHANT_PUBLIC_KEY` to the public address of a fresh disposable
+merchant wallet held by the external signer; do not supply its secret. Run
 `node --import tsx scripts/merchant-create.ts` to provision a tenant owner.
-It outputs only identity and public wallet keys. Generated keys are unfunded;
-this step never calls a faucet or submits a transaction. To enroll an existing
-disposable Testnet wallet set MERCHANT_SECRET, BUYER_SECRET, ANCHOR_SECRET
-and pass `--import-testnet-keys`. To associate verified *legacy JSON* use
+It outputs only identity and public wallet keys. This step never calls a faucet
+or submits a transaction. The app stores `external:v1`, not a merchant seed.
+A distinct legacy managed demo requires explicit `--managed-demo` to generate
+unfunded disposable keys, or `--import-testnet-keys` with MERCHANT_SECRET,
+BUYER_SECRET, ANCHOR_SECRET for disposable fixture import only. To associate verified *legacy JSON* use
 `--legacy` and the migration runbook; do not silently attach an existing
 unscoped SQLite ledger. Distinct wallets are mandatory across merchants.
 
@@ -80,16 +83,27 @@ refund, withdrawal or agent proposal requires financial.approve. Other
 agent policy/run/reject actions require agent.manage. Reconciliation requires
 reconcile.run. Testnet demo payments and fee sponsorship require testnet.sponsor.
 Ledger/read roles see their own tenant, but the provider interactive capability
-URL is only shown to withdrawal.prepare and released unsigned envelopes only
-to fresh MFA financial.approve sessions. Cross-tenant IDs are never trusted
+URL is only shown to withdrawal.prepare and, for external or multi-staff
+merchants, only to the recorded original preparer. Released unsigned envelopes
+are visible only to the original authorizing principal and still-active approval
+session with fresh MFA. Cross-tenant IDs are never trusted
 from client body/headers. Permission is enforced backend regardless of UI
 visibility; the UI checks both tenant and principal headers and reloads when
 a different staff session replaces the browser cookie.
 
-Clerk/approver roles allow separation of preparation and approval; because
-the owner has both powers, this is not mandatory two-person maker/checker
-control. Define such a policy and independent signatures before handling
-real money. StallPay does not automatically sign refund/withdrawal XDR.
+For a merchant with multiple provisioned principals, even the owner cannot
+both prepare and approve the same financial operation. Public-only merchants
+require independent preparation and approval regardless of staff count. Maker
+identity is immutable; role changes and a new session do not change it. A
+system-generated background refund records system provenance with no human
+session; an authenticated manual agent run records the initiating principal.
+Prior unattributed pending operations fail closed when independent approval
+is required; historical already-approved operations can still reconcile, but
+never invent a preparer retrospectively. The approved XDR is released only to
+the original active approval session. Real money needs separate operating and
+regulatory approval; holding the wallet key outside this system still allows
+its holder to sign other transactions outside StallPay. StallPay reconciles
+only the exact approved operation.
 
 ## Login, session and transaction approval
 

@@ -2,11 +2,33 @@
 
 ## Custody boundary and operating restrictions
 
-This single-host pilot is **not a production custody or non-custodial wallet service**. StallPay presently stores encrypted disposable Stellar wallet seeds for three distinct roles per merchant: merchant, buyer simulation and mock anchor. A server process with its encryption keys can decrypt them in memory. A compromised host/process could misuse those seeds; at-rest encryption does not protect against that compromise. Merchant and buyer identities are verified against their stored public keys on load and during rotation. Never reuse a real/funded Mainnet seed; Stellar seeds are not network-specific. Configuration and payment construction remain hard-gated to official Testnet. SeevCash remains disabled.
+This single-host pilot is **not a production custody or wallet service**.
+The supervised Testnet release supports a public-only merchant wallet. The
+server stores the verified public address and `external:v1` marker instead
+of any merchant private-key ciphertext. The merchant signs the valid, bound
+SEP-10 authentication challenge and the exact approved payment outside the
+application server. The local mock anchor and test buyer have separate,
+server-held disposable keys; they are not the merchant wallet. Server-side
+fee sponsorship and buyer simulation are unavailable in public-only mode.
 
-Merchant-facing refund/withdrawal approval releases only the exact unsigned envelope and does not grant unrestricted signing. Testnet seller wallet signs separately. SEP-10 authentication, demonstration buyer payments and simulated anchor actions retain their scoped Testnet roles; they are not payout authorization. The authenticated session, principal and approval fields are not interchangeable with a private key. No key export, key rotation or vault control is exposed through an HTTP endpoint. Existing CLI key import remains operator-only and is restricted by policy to disposable Testnet fixtures.
+Legacy managed demos explicitly store encrypted disposable seeds for the
+merchant, buyer and mock anchor. A server process with its encryption keys
+can decrypt these; at-rest encryption is not protection from host compromise.
+Do not use managed mode for supervised merchant testing. Never reuse a
+real/funded Mainnet seed; keys are network-agnostic. Configuration and payment
+construction remain hard-gated to official Testnet. SeevCash stays disabled.
 
-Future real funds require a separately reviewed architecture based on merchant-controlled wallet signing or independently governed custody with regulated provider, hardware/non-exportable signing, separation of duties and tested recovery. None of that is implemented or claimed here.
+Merchant-facing refund/withdrawal approval releases only the exact unsigned
+envelope to the authorizing active session, not unrestricted signing authority.
+A public-only or multi-staff merchant cannot self-approve a human-prepared
+operation. SEP-10 authentication is not payment authorization; its signed
+challenge is bound to the requesting session, principal and anchor and consumed
+once. No key export, rotation or vault control is exposed via HTTP.
+
+The external wallet remains independently controlled: a holder can sign
+transactions without the app, but StallPay will not reconcile an unrelated
+transaction as an approved payout. No hardware wallet, distributed signing,
+production custody, live settlement or regulatory approval is claimed.
 
 ## Versioned encryption configuration
 
@@ -45,7 +67,7 @@ Use the operator CLI below only against an authorized, isolated Testnet database
    node --import tsx scripts/keyring.ts rotate --to pilot-2 --backup /secure/backup/pre-pilot-2.sqlite --confirm-offline
    ```
 
-   Rotation authenticates and rewrites the three wallet ciphertexts per merchant, sealed withdrawal token and interactive URL, all enrolled principal TOTP secret fields, and changes the active key version in one SQLite transaction. It increments affected financial-domain revisions, appends tamper-evident audit entries with the independent audit key and revokes all merchant sessions. It does not renew payment plans, modify ledger hashes or settlement state, or contact any provider. A failure rolls back all database changes; the pre-rotation backup remains available.
+   Rotation authenticates and rewrites the encrypted wallet fields (two disposable mock/buyer keys for external mode; three for managed demo). It validates and preserves the public-only merchant address/marker without storing a merchant seed. It rotates sealed withdrawal token and interactive URL, all enrolled principal TOTP secret fields, and changes the active key version in one SQLite transaction. It increments affected financial-domain revisions, appends tamper-evident audit entries with the independent audit key and revokes all merchant sessions. It does not renew payment plans, modify ledger hashes or settlement state, or contact any provider. A failure rolls back all database changes; the pre-rotation backup remains available.
 
 5. If successful, change the expected version to the target version and verify again before starting the service:
 
@@ -67,4 +89,4 @@ Use the operator CLI below only against an authorized, isolated Testnet database
 
 ## Verification evidence
 
-The dedicated isolated synthetic test covers legacy ciphertext migration, wrong-key bootstrap refusal, owner-only keyring permissions, distinct audit/encryption keys, tenant/slot binding, provider and MFA re-encryption, rollback after a corrupted MFA ciphertext, restored-state gating, audit verification, financial revision continuity, session revocation, stale-version refusal, non-secret output and re-encryption back to a retained version. It does not call Horizon, SeevCash or a MoMo service, handle actual funds, prove HSM-grade security or establish production readiness.
+The dedicated isolated synthetic test covers legacy ciphertext migration, wrong-key bootstrap refusal, owner-only keyring permissions, distinct audit/encryption keys, tenant/slot binding, provider and MFA re-encryption, rollback after a corrupted MFA ciphertext, restored-state gating, audit verification, financial revision continuity, session revocation, stale-version refusal, non-secret output and re-encryption back to a retained version. A separate rotation test verifies the external wallet marker/address persists while the two mock/buyer keys and identity credentials rotate. It does not call Horizon, SeevCash or a MoMo service, handle actual funds, prove HSM-grade security or establish production readiness.
