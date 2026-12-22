@@ -665,6 +665,7 @@ function escapeHtml(value) {
 
 let csrfToken = "";
 let activeMerchantId = "";
+let activePrincipalId = "";
 let signedIn = false;
 function showSession(session) {
   permissions = new Set(session?.permissions || []);
@@ -674,6 +675,7 @@ function showSession(session) {
   signedIn = Boolean(session);
   csrfToken = session?.csrfToken || "";
   activeMerchantId = session?.merchantId || "";
+  activePrincipalId = session?.principalId || "";
   document.getElementById("merchant-app").hidden = !signedIn;
   document.getElementById("auth-panel").hidden = signedIn;
   document.getElementById("signed-in-merchant").textContent = session ? `${session.email} · ${session.role || "merchant"}` : "";
@@ -688,10 +690,12 @@ async function api(url, options = {}) {
     ...options,
     headers: { "content-type": "application/json", ...(options.headers || {}), ...(csrfToken ? {"x-csrf-token":csrfToken}: {}) },
   });
-  const actualMerchant=response.headers.get("X-StallPay-Merchant");
-  if (signedIn && actualMerchant && actualMerchant!==activeMerchantId) {
+  const actualMerchant = response.headers.get("X-StallPay-Merchant");
+  const actualPrincipal = response.headers.get("X-StallPay-Principal");
+  if (signedIn && ((actualMerchant && actualMerchant !== activeMerchantId) ||
+      (actualPrincipal && actualPrincipal !== activePrincipalId))) {
     showSession(null); location.reload();
-    throw new Error("Merchant session changed. Reloading.");
+    throw new Error("Merchant or staff session changed. Reloading.");
   }
   const data = await response.json().catch(() => null);
   if (response.status === 401 && signedIn) {
