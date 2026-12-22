@@ -5,8 +5,9 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { currentMerchantId, merchantContext } from "./merchantContext.ts";
-import { assertAuditKey, initializeAuditChain, verifyAuditIntegrity, appendFinancialDomainAudit, appendRecoveryAudit, appendIdentityAudit } from "./auditIntegrity.ts";
+import { assertAuditKey, initializeAuditChain, verifyAuditIntegrity, appendFinancialDomainAudit, appendRecoveryAudit, appendIdentityAudit, verifyAuditCheckpoint, type AuditCheckpoint } from "./auditIntegrity.ts";
 import { assertCurrentKeyVersion } from "./keyring.ts";
+import { validateRecoveryReport, type ReconciliationReport, type ReconciliationDisposition } from "./reconciliationReport.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const databaseDir = process.env.STALLPAY_DATA_DIR ? path.resolve(process.env.STALLPAY_DATA_DIR) : path.join(root, "data");
@@ -201,15 +202,16 @@ export function assertRecoveryCleared():void {
   const db=new DatabaseSync(databasePath,{readOnly:true});
   try {db.exec("PRAGMA busy_timeout=10000");verifyAuditIntegrity(db);requireRecovered(db);}finally{db.close();}
 }
-export function acknowledgeRecovery():void {
+export function acknowledgeRecovery(report:ReconciliationReport,dispositions:ReconciliationDisposition[]=[]):void {
   const db=openDatabase();
   try {
     withImmediateTransaction(db,()=>{
       verifyAuditIntegrity(db);
+      const reconciliation=validateRecoveryReport(db,report,dispositions);
       const now=Date.now();
       const changed=db.prepare("UPDATE stallpay_recovery_state SET cleared_at=? WHERE singleton=1 AND cleared_at IS NULL").run(now).changes;
       if(!changed)throw new Error("No pending recovery reconciliation.");
-      appendRecoveryAudit(db,"acknowledged",{acknowledgedAt:now});
+      appendRecoveryAudit(db,"acknowledged",{acknowledgedAt:now,...reconciliation});
     });
   }finally{db.close();}
 }
@@ -266,45 +268,50 @@ export function serializeDomain<T>(domain:Domain,task:()=>Promise<T>,merchant=cu
   return result;
 }
 
-export function verifyDatabase(file:string) {
+export function verifyDatabase(file:string,checkpoint?:AuditCheckpoint) {
   const db=new DatabaseSync(file,{readOnly:true});
   try {
     const rows=db.prepare("PRAGMA integrity_check").all();
     if(rows.length!==1 || Object.values(rows[0])[0]!=="ok" || db.prepare("PRAGMA foreign_key_check").all().length) throw new Error("SQLite integrity or foreign-key check failed.");
     const version=db.prepare("SELECT version FROM stallpay_schema_version WHERE singleton=1").get() as {version:number}|undefined;
     if(version?.version!==SCHEMA_VERSION || !["merchant_domains","merchant_records","stallpay_recovery_state","stallpay_audit_meta","stallpay_audit_chain"].every(name=>tableExists(db,name))) throw new Error("Backup schema version or required tables mismatch.");
-    verifyAuditIntegrity(db);
+    if(checkpoint)verifyAuditCheckpoint(db,checkpoint);else verifyAuditIntegrity(db);
   } finally { db.close(); }
 }
 
 export async function backupDatabase(destination:string):Promise<void> {
   destination=path.resolve(destination);
   if(destination===databasePath) throw new Error("Backup destination must differ from live database.");
+  if(lstatSync(destination,{throwIfNoEntry:false})||existsSync(destination+"-wal")||existsSync(destination+"-shm"))throw new Error("Backup destination already exists (EEXIST).");
   mkdirSync(path.dirname(destination),{recursive:true,mode:0o700});
-  closeSync(openSync(destination,"wx",0o600));
-  let success=false;
+  const temporary=path.join(path.dirname(destination),".backup-"+randomUUID()+".sqlite");
+  closeSync(openSync(temporary,"wx",0o600));
   let db:DatabaseSync|undefined;
   try {
     db=openDatabase();
-    await backup(db,destination);
-    // Online backup inherits the source WAL-mode header. Normalize the private
-    // copy to rollback-journal mode so restore requires exactly one file.
-    const copy=new DatabaseSync(destination);
+    await backup(db,temporary);
+    // Online backup inherits WAL mode. Normalize a private copy to rollback
+    // journal mode, fully verify, fsync, then exclusively publish one file.
+    const copy=new DatabaseSync(temporary);
     try { copy.exec("PRAGMA busy_timeout=10000; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;"); }
     finally { copy.close(); }
-    verifyDatabase(destination);
-    if(existsSync(destination+"-wal") || existsSync(destination+"-shm"))throw new Error("Backup is not a standalone file.");
-    success=true;
+    verifyDatabase(temporary);
+    if(existsSync(temporary+"-wal") || existsSync(temporary+"-shm"))throw new Error("Backup is not a standalone file.");
+    const fd=openSync(temporary,"r");try{fsyncSync(fd);}finally{closeSync(fd);}
+    linkSync(temporary,destination);
+    if(process.platform!=="win32"){const parent=openSync(path.dirname(destination),"r");try{fsyncSync(parent);}finally{closeSync(parent);}}
+  }finally{
+    db?.close();
+    for(const file of [temporary,temporary+"-wal",temporary+"-shm",temporary+"-journal"])if(existsSync(file))unlinkSync(file);
   }
-  finally {db?.close(); if(!success) unlinkSync(destination);}
 }
 
 // Recovery intentionally creates a fresh database; never replace a live file or
 // its WAL. Stop services and switch the data directory only after verification.
-export function restoreDatabase(source:string,destination:string):void {
+export function restoreDatabase(source:string,destination:string,checkpoint?:AuditCheckpoint):void {
   source=path.resolve(source); destination=path.resolve(destination);
   if(existsSync(source+"-wal") || existsSync(source+"-shm")) throw new Error("Restore requires a standalone SQLite backup, not a live WAL database.");
-  verifyDatabase(source);
+  verifyDatabase(source,checkpoint);
   if(existsSync(destination) || existsSync(destination+"-wal") || existsSync(destination+"-shm")) throw new Error("Restore destination already exists (EEXIST); use a fresh directory.");
   mkdirSync(path.dirname(destination),{recursive:true,mode:0o700});
   const temporary=path.join(path.dirname(destination),".restore-"+randomUUID()+".sqlite");

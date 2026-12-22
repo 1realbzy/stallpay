@@ -1,3 +1,4 @@
+import "./audit-test-env.ts";
 import assert from "node:assert/strict";
 import { after, it } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";

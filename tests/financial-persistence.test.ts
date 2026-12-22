@@ -1,3 +1,4 @@
+import "./audit-test-env.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -18,6 +19,7 @@ test("same withdrawal intent remains unique across independent server/CLI proces
     PATH: process.env.PATH,
     HOME: dir,
     STALLPAY_DATA_DIR: dir,
+    STALLPAY_AUDIT_KEY: process.env.STALLPAY_AUDIT_KEY,
     MERCHANT_SECRET: Keypair.random().secret(),
     BUYER_SECRET: Keypair.random().secret(),
     ANCHOR_SECRET: Keypair.random().secret(),

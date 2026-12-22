@@ -227,3 +227,12 @@ export function verifyAuditCheckpoint(db:DatabaseSync,checkpoint:AuditCheckpoint
   const row=db.prepare("SELECT mac FROM stallpay_audit_chain WHERE seq=?").get(checkpoint.sequence) as {mac:string}|undefined;
   if(!row||!equal(row.mac,checkpoint.tailMac))throw new Error("External audit checkpoint does not match this chain.");
 }
+
+// Domain separation prevents an audit checkpoint signature being substituted
+// for a reconciliation report signature (or vice versa).
+export function signReconciliationReport(report:unknown):string {
+  return hmac("stallpay-reconciliation-report-v1",report);
+}
+export function verifyReconciliationReportSignature(report:unknown,signature:unknown):boolean {
+  return equal(signature,signReconciliationReport(report));
+}

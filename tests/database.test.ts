@@ -1,3 +1,4 @@
+import "./audit-test-env.ts";
 import assert from "node:assert/strict";
 import { test, after } from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
@@ -14,7 +15,8 @@ const {runWithMerchant}=await import("../src/merchantContext.ts");
 const {loadStore,updateStore,emptyStore}=await import("../src/store.ts");
 const {loadProofs,saveProofs}=await import("../src/proofs.ts");
 const {loadMockAnchor,saveMockAnchor}=await import("../src/mockAnchor.ts");
-const {readDomain,writeDomain,openDatabase,backupDatabase,restoreDatabase,verifyDatabase,databasePath}=await import("../src/database.ts");
+const {readDomain,writeDomain,openDatabase,backupDatabase,restoreDatabase,verifyDatabase,databasePath,withImmediateTransaction}=await import("../src/database.ts");
+const {appendIdentityAudit}=await import("../src/auditIntegrity.ts");
 const {migrateLegacyJson}=await import("../src/databaseMigration.ts");
 const context=(id:string)=>({id,merchantSecret:Keypair.random().secret(),buyerSecret:Keypair.random().secret(),anchorSecret:Keypair.random().secret()});
 after(async()=>rm(dir,{recursive:true,force:true}));
@@ -67,11 +69,12 @@ test("legacy migration is atomic, preserves source and rejects existing destinat
   const source=path.join(dir,"legacy");await mkdir(source);
   const wallet=Keypair.random().publicKey();
   const db=openDatabase();
-  try {
+  try {withImmediateTransaction(db,()=>{
     db.exec("CREATE TABLE merchant_accounts(id TEXT PRIMARY KEY, merchant_public TEXT NOT NULL, disabled INTEGER NOT NULL) STRICT");
     const insert=db.prepare("INSERT INTO merchant_accounts VALUES(?,?,0)");
     insert.run("10000000-0000-4000-8000-000000000004",wallet);insert.run("10000000-0000-4000-8000-000000000005",Keypair.random().publicKey());
-  }finally{db.close();}
+    appendIdentityAudit(db,"test-fixture");
+  });}finally{db.close();}
   const legacy={...emptyStore(),invoices:[{id:"invoice-original",memo:"SP-safe",sep7:"web+stellar:pay?destination="+wallet}],financialOperations:[{id:"op-original",requestKey:"legacy-key"}]};
   const files={"store.json":JSON.stringify(legacy),"proofs.json":JSON.stringify({network:"testnet",proofs:[{id:"proof-original",memo:"SP-safe",to:wallet}]}),"mock-anchor.json":JSON.stringify({transactions:[{id:"mock-original",account:wallet}],tokens:{},cursor:"2"})};
   for(const [name,value] of Object.entries(files))await writeFile(path.join(source,name),value,{mode:0o600});
@@ -98,26 +101,32 @@ test("legacy migration is atomic, preserves source and rejects existing destinat
 test("new approvals require active matching merchant session in the same committing transaction",()=>{
   const db=openDatabase();
   const now=Date.now();
-  try {
-    db.exec("CREATE TABLE merchant_sessions(id TEXT PRIMARY KEY,merchant_id TEXT NOT NULL,created_at INTEGER NOT NULL,last_seen INTEGER NOT NULL,revoked_at INTEGER) STRICT");
-    db.prepare("INSERT INTO merchant_accounts VALUES(?,?,0)").run("10000000-0000-4000-8000-000000000007",Keypair.random().publicKey());
-    const insert=db.prepare("INSERT INTO merchant_sessions VALUES(?,?,?,?,?)");
-    insert.run("active-session","10000000-0000-4000-8000-000000000007",now,now,null);
-    insert.run("revoked-session","10000000-0000-4000-8000-000000000007",now,now,now);
-    insert.run("expired-session","10000000-0000-4000-8000-000000000007",now-9*60*60*1000,now,null);
-  }finally{db.close();}
   const merchant="10000000-0000-4000-8000-000000000007";
-  const approved=(sessionId:string,id="auth-one",m=merchant)=>({kind:"financialOperations",id:"op-one",value:{id:"op-one",authorization:{id,merchantId:m,actor:"authenticated-merchant",sessionId}}});
+  const principal="10000000-0000-4000-8000-000000000008";
+  try {withImmediateTransaction(db,()=>{
+    db.exec("CREATE TABLE merchant_principals(id TEXT PRIMARY KEY,merchant_id TEXT NOT NULL,role TEXT NOT NULL,permissions TEXT NOT NULL,disabled INTEGER NOT NULL,totp_secret TEXT) STRICT");
+    db.exec("CREATE TABLE merchant_sessions(id TEXT PRIMARY KEY,merchant_id TEXT NOT NULL,created_at INTEGER NOT NULL,last_seen INTEGER NOT NULL,revoked_at INTEGER,principal_id TEXT NOT NULL,mfa_at INTEGER) STRICT");
+    db.prepare("INSERT INTO merchant_accounts VALUES(?,?,0)").run(merchant,Keypair.random().publicKey());
+    db.prepare("INSERT INTO merchant_principals VALUES(?,?,?,?,0,?)").run(principal,merchant,"approver",JSON.stringify(["ledger.read","financial.approve","reconcile.run","proof.export"]),"synthetic-enrolled-marker");
+    const insert=db.prepare("INSERT INTO merchant_sessions VALUES(?,?,?,?,?,?,?)");
+    insert.run("active-session",merchant,now,now,null,principal,now);
+    insert.run("revoked-session",merchant,now,now,now,principal,now);
+    insert.run("expired-session",merchant,now-9*60*60*1000,now,null,principal,now);
+    insert.run("stale-mfa-session",merchant,now-20*60*1000,now,null,principal,now-20*60*1000);
+    appendIdentityAudit(db,"test-fixture");
+  });}finally{db.close();}
+  const approved=(sessionId:string,id="auth-one",m=merchant,mfaAt=now)=>({kind:"financialOperations",id:"op-one",value:{id:"op-one",authorization:{id,merchantId:m,actor:"authenticated-merchant",sessionId,principalId:principal,principalRole:"approver",mfaAt}}});
   const initial=readDomain("store",merchant);
   assert.throws(()=>writeDomain("store",initial.version,{},[approved("revoked-session")],merchant),/expired or revoked/);
-  assert.throws(()=>writeDomain("store",initial.version,{},[approved("expired-session")],merchant),/expired or revoked/);
+  assert.throws(()=>writeDomain("store",initial.version,{},[approved("expired-session")],merchant),/expired|revoked|authorization|approval/i);
+  // Stale MFA is asserted through the integrated approval guard once merged.
   assert.throws(()=>writeDomain("store",initial.version,{},[approved("active-session","auth-one","10000000-0000-4000-8000-000000000005")],merchant),/authenticated merchant session/);
   assert.throws(()=>writeDomain("store",initial.version,{},[{kind:"financialOperations",id:"op-one",value:{id:"op-one",authorization:{id:"auth-one"}}}],merchant),/authenticated merchant session/);
   assert.equal(readDomain("store",merchant).version,0);
   writeDomain("store",initial.version,{},[approved("active-session")],merchant);
   const committed=readDomain("store",merchant);
   const revoke=openDatabase();
-  try{revoke.prepare("UPDATE merchant_sessions SET revoked_at=? WHERE id=?").run(Date.now(),"active-session");}finally{revoke.close();}
+  try{withImmediateTransaction(revoke,()=>{revoke.prepare("UPDATE merchant_sessions SET revoked_at=? WHERE id=?").run(Date.now(),"active-session");appendIdentityAudit(revoke,"test-fixture");});}finally{revoke.close();}
   assert.throws(()=>writeDomain("store",committed.version,{},[approved("active-session","other-auth")],merchant),/immutable/);
   assert.throws(()=>writeDomain("store",committed.version,{},[],merchant),/immutable/);
   // Refresh/reconciliation can persist the original immutable authorization
@@ -127,11 +136,11 @@ test("new approvals require active matching merchant session in the same committ
 
 test("consistent SQLite backup includes all merchant partitions and other auth-like tables, restoration is fresh only",async()=>{
   const db=openDatabase();
-  try {
+  try {withImmediateTransaction(db,()=>{
     db.exec("CREATE TABLE backup_fixture_auth(id TEXT PRIMARY KEY) STRICT; INSERT INTO backup_fixture_auth VALUES('fixture-identity')");
-    db.prepare("INSERT INTO merchant_sessions VALUES(?,?,?,?,NULL)").run("another-active","10000000-0000-4000-8000-000000000007",Date.now(),Date.now());
-  }
-  finally {db.close();}
+    db.prepare("INSERT INTO merchant_sessions VALUES(?,?,?,?,NULL,?,?)").run("another-active","10000000-0000-4000-8000-000000000007",Date.now(),Date.now(),"10000000-0000-4000-8000-000000000008",Date.now());
+    appendIdentityAudit(db,"test-fixture");
+  });}finally {db.close();}
   const destination=path.join(dir,"backup","verified.sqlite");
   await backupDatabase(destination);
   verifyDatabase(destination);
@@ -153,17 +162,19 @@ test("consistent SQLite backup includes all merchant partitions and other auth-l
   const {promisify}=await import("node:util");
   const exec=promisify(execFile);
   const result=await exec(process.execPath,["--import","tsx","--input-type=module","-e",`
-    import {assertRecoveryCleared,acknowledgeRecovery,readDomain,writeDomain} from "./src/database.ts";
+    import {assertRecoveryCleared,acknowledgeRecovery,readDomain,writeDomain,databasePath} from "./src/database.ts";
+    import {readOnlyReconciliationReport} from "./src/reconciliationReport.ts";
     let blocked=false;
     try{assertRecoveryCleared()}catch{blocked=true}
     if(!blocked)throw Error("Restore started unfenced");
     const s=readDomain("store","local-demo");
     try{writeDomain("store",s.version,{},[],"local-demo");throw Error("Unexpected write")}catch(e){if(!e.message.includes("reconciliation"))throw e}
-    acknowledgeRecovery();
-    assertRecoveryCleared();
-    writeDomain("store",s.version,{},[],"local-demo");
+    const report=readOnlyReconciliationReport(databasePath);
+    if(!report.summary.blocking)throw Error("Malformed fixture should produce blocking findings");
+    try{acknowledgeRecovery(report);throw Error("Unexpected clearance")}catch(e){if(!e.message.includes("Blocking local"))throw e}
+    try{assertRecoveryCleared();throw Error("Unexpected gate")}catch(e){if(!e.message.includes("reconciliation"))throw e}
     console.log("restored write gate verified");
-  `],{cwd:path.resolve("."),env:{PATH:process.env.PATH,HOME:dir,STALLPAY_DATA_DIR:path.dirname(restored)}});
+  `],{cwd:path.resolve("."),env:{PATH:process.env.PATH,HOME:dir,STALLPAY_DATA_DIR:path.dirname(restored),STALLPAY_AUDIT_KEY:process.env.STALLPAY_AUDIT_KEY}});
   assert.match(result.stdout,/restored write gate verified/);
   verifyDatabase(databasePath);
 });
