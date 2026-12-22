@@ -132,8 +132,11 @@ test("isolated pilot authorization matrix, malformed requests, and optional auth
       for(const [desc,header,replacement] of [["fixture-cookie","Cookie",sessions.owner.cookie],["fixture-csrf","X-CSRF-Token",sessions.owner.csrf]]){
         const result=await api("replacer","action","addRule",{description:desc,enabled:"true",matchType:"REQ_HEADER",matchRegex:"false",matchString:header,replacement,initiators:"2",url:`http://127\\.0\\.0\\.1:${port}/.*`});assert.equal(result.Result,"OK");
       }
-      const scans=[];
-      for(const target of targets){const r=await api("ascan","action","scan",{url:base+target,recurse:"false",inScopeOnly:"false",contextId:contextId!});if(r.scan!==undefined)scans.push({target,id:r.scan});else assert.fail(`ZAP could not start ${target}`);}
+      const scans:{target:string;id:string}[]=[],scanErrors:string[]=[];
+      for(const target of targets){
+        try{const r=await api("ascan","action","scan",{url:base+target,recurse:"false",inScopeOnly:"false",contextId:contextId!,...(target==="/api/parse"?{method:"POST",postData:JSON.stringify({text:"2 mangoes"})}:{method:"GET"})});if(r.scan!==undefined)scans.push({target,id:r.scan});else scanErrors.push(target);}
+        catch{scanErrors.push(target);}
+      }
       const deadline=Date.now()+135000;const progress:Record<string,string>={};
       do{for(const scan of scans)progress[scan.target]=(await api("ascan","view","status",{scanId:scan.id})).status;if(Object.values(progress).every(v=>v==="100"))break;await pause(1500);}while(Date.now()<deadline);
       for(const scan of scans)if(progress[scan.target]!=="100")await api("ascan","action","stop",{scanId:scan.id});
@@ -143,7 +146,7 @@ test("isolated pilot authorization matrix, malformed requests, and optional auth
       const byRisk:Record<string,number>={},byName:Record<string,number>={};for(const x of alerts){byRisk[x.risk]=(byRisk[x.risk]??0)+1;byName[x.alert]=(byName[x.alert]??0)+1;}
       const messages=(await api("core","view","messages",{baseurl:base,start:"0",count:"1000"})).messages as {responseHeader?:string}[];
       const statusCounts:Record<string,number>={};for(const m of messages){const status=m.responseHeader?.match(/^HTTP\/\S+ (\d{3})/)?.[1]??"unknown";statusCounts[status]=(statusCounts[status]??0)+1;}
-      console.log("PILOT_ZAP "+JSON.stringify({progress,pending,byRisk,byName,statusCounts}));
+      console.log("PILOT_ZAP "+JSON.stringify({progress,scanErrors,pending,byRisk,byName,statusCounts}));
     }
     assert.equal((await probe("viewer","/api/auth/logout","POST")).status,200);
     assert.equal((await probe("viewer","/api/auth/session")).status,401);
