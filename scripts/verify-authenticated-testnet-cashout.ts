@@ -17,22 +17,20 @@ type View = {
 };
 
 async function main() {
-  assert(process.argv.includes("--approve-test-transaction"), "Explicit test-only authorization required.");
+  const live=process.argv.includes("--approve-test-transaction"), preflight=process.argv.includes("--preflight-only");
+  assert(live!==preflight, "Choose --preflight-only (no financial mutation) or --approve-test-transaction (one explicit Testnet withdrawal).");
   const base = new URL(process.env.STALLPAY_TESTNET_HTTP_BASE ?? "http://127.0.0.1:3000");
   assert(base.protocol === "http:" && ["127.0.0.1", "localhost"].includes(base.hostname) &&
     base.pathname === "/" && !base.username && !base.password && !base.search && !base.hash, "Loopback HTTP only.");
   const email = process.env.STALLPAY_PROVISION_EMAIL;
   const password = process.env.STALLPAY_PROVISION_PASSWORD;
+  const otp = process.env.STALLPAY_PILOT_OTP;
   const key = process.env.MERCHANT_SECRET;
   const anchorKey = process.env.ANCHOR_SECRET;
   assert(email && password && key && anchorKey, "Disposable merchant credentials and keys required.");
+  assert(otp && /^\d{6}$/.test(otp), "Fresh six-digit operator MFA code required via private STALLPAY_PILOT_OTP.");
   const merchant = Keypair.fromSecret(key), anchor = Keypair.fromSecret(anchorKey);
   assert.notEqual(merchant.publicKey(), anchor.publicKey());
-  const root = await (await fetch("https://horizon-testnet.stellar.org/",{redirect:"error"})).json() as {network_passphrase:string};
-  assert.equal(root.network_passphrase, Networks.TESTNET);
-  const balanceBefore = await loadBalances(merchant.publicKey());
-  const anchorBefore = await loadBalances(anchor.publicKey());
-  assert(balanceBefore.hasUsdcTrustline && Number(balanceBefore.usdc) >= 2 && anchorBefore.hasUsdcTrustline, "Canonical Testnet USDC unavailable. Do not submit.");
   let cookie = "", csrf = "";
   const request = async <T>(pathname:string, method="GET", body?:unknown, extra:Record<string,string>={}) => {
     const url = new URL(pathname, base);
@@ -45,13 +43,27 @@ async function main() {
     return {data:await response.json() as T, cookie:response.headers.get("set-cookie")};
   };
   assert.equal((await request<{network:string}>("/api/health")).data.network,"testnet");
-  const loggedIn = await request<{merchantId:string;merchantPublicKey:string;csrfToken:string}>("/api/auth/login","POST",{email,password});
+  const loggedIn = await request<{merchantId:string;merchantPublicKey:string;csrfToken:string}>("/api/auth/login","POST",{email,password,otp});
   assert(loggedIn.cookie && loggedIn.data.csrfToken);
   cookie=loggedIn.cookie.split(";")[0];
   csrf=loggedIn.data.csrfToken;
-  assert.equal(loggedIn.data.merchantPublicKey,merchant.publicKey());
   let submittedHash: string | undefined;
   try {
+    assert.equal(loggedIn.data.merchantPublicKey,merchant.publicKey());
+    const signedIn=await request<{merchantId:string;merchantPublicKey:string}>("/api/auth/session");
+    assert.equal(signedIn.data.merchantId,loggedIn.data.merchantId);
+    assert.equal(signedIn.data.merchantPublicKey,merchant.publicKey());
+    const rootResponse=await fetch("https://horizon-testnet.stellar.org/",{redirect:"error",signal:AbortSignal.timeout(20000)});
+    assert(rootResponse.ok,"Official Horizon Testnet unavailable.");
+    const root=await rootResponse.json() as {network_passphrase:string};
+    assert.equal(root.network_passphrase, Networks.TESTNET);
+    const balanceBefore = await loadBalances(merchant.publicKey());
+    const anchorBefore = await loadBalances(anchor.publicKey());
+    assert(balanceBefore.hasUsdcTrustline && Number(balanceBefore.usdc) >= 2 && anchorBefore.hasUsdcTrustline, "Canonical Testnet USDC unavailable. Do not submit.");
+    if(preflight){
+      console.log(JSON.stringify({scope:"preflight only; no financial mutation",network:Networks.TESTNET,authenticatedMerchant:loggedIn.data.merchantId,merchantPublicKey:merchant.publicKey(),anchorPublicKey:anchor.publicKey(),merchantUsdc:balanceBefore.usdc,anchorUsdc:anchorBefore.usdc,ready:true},null,2));
+      return;
+    }
     const started = await request<{cashout:View}>("/api/cashouts","POST",{anchor:"mock",amount:"2"},{"Idempotency-Key":randomUUID()});
     let view = started.data.cashout;
     assert(view.mock && view.account===merchant.publicKey() && view.status==="incomplete");
