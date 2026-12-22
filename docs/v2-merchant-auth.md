@@ -19,7 +19,7 @@ operation runs during provisioning. For disposable existing Testnet wallets,
 provide MERCHANT_SECRET, BUYER_SECRET and ANCHOR_SECRET via protected env and use
 `--import-testnet-keys`. The three wallets and all enrolled wallets must be
 distinct. To associate the pre-existing local demonstration data, explicitly
-provision with `--legacy` using its original disposable Testnet keys and follow
+provision in a fresh authenticated data directory with `--legacy` using its original disposable Testnet keys and follow
 the database migration runbook. Never enroll a real or Mainnet-funded key.
 
 Start `npm start` with STALLPAY_MASTER_KEY and the same data directory. Sign in
@@ -43,8 +43,7 @@ Authenticated money release binds the exact merchant, authorization session,
 transaction hash/revision, approved economics, expiry and single-use record.
 Server-side polling uses a merchant context but cannot approve. Older
 approvals without exact authenticated ownership must be manually reconciled.
-Local CLI fixture flows can only authorize the legacy demo domain, not a
-different authenticated merchant.
+Local CLI fixture flows can only authorize the unregistered legacy demo domain, not a different authenticated merchant. Enrolled local-demo records cannot be read or changed from an unscoped CLI. Existing nonempty unscoped SQLite ledgers are not silently attached to a login; keep the CLI database separate and follow the explicit ownership-verified legacy JSON migration route.
 
 To revoke all sessions, disable, enable, or reset a password, use the same
 protected environment and run
@@ -78,7 +77,7 @@ must be reassessed before public use.
 The append-only audit log records merchant/session IDs, action, outcome, time
 and request ID, not passwords, seeds, bearer session tokens, customer bodies,
 provider payloads or query strings. Session and provisioning events are logged,
-and a mutation attempt must be logged before the handler starts. Completion
+and a mutation attempt must be logged before the handler starts. Sensitive financial detail reads are also audited, and excess denied requests are rate-limited to bound audit growth. Completion
 logging is best effort after the response; the durable financial operation
 record is the authorization/ledger source of truth. Audit triggers resist
 ordinary SQL updates/deletes but do not make this tamper-evident against the

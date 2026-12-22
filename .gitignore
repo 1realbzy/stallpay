@@ -4,3 +4,13 @@ dist/
 data/
 *.log
 .DS_Store
+
+# Merchant DBs, journals, secrets and backup files never belong in git.
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm

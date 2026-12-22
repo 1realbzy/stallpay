@@ -24,7 +24,7 @@ StallPay's answer is an exception ledger: every invoice has a unique reference o
 - Can pay the network fee for a customer's payment to the merchant (fee-bump), and can create a seller account with 0 XLM whose reserves and USDC trustline the merchant sponsors.
 - When the seller sends the exact approved refund from their own wallet, sync verifies the ledger evidence, completes the proposal, links the payout proof, and adjusts the invoice balance. Unapproved or mismatched outgoing transfers remain unreconciled.
 - Has a **MOCK** cash-out to mobile money: a SEP-24-style withdrawal where the seller sends real testnet USDC to a mock anchor, which then pretends to pay a MoMo number. No real mobile money moves. The same client also works against SDF's real test anchor (`testanchor.stellar.org`), which pays out to a fake bank account.
-- Keeps a payment proof log in `data/proofs.json`: hash, explorer link, ledger, memo, asset, amount, status and timestamps for every payment it syncs, and every cash-out status.
+- Keeps a merchant-scoped payment proof log in transactional SQLite: hash, explorer link, ledger, memo, asset, amount, status and timestamps for every payment it syncs, and every cash-out status.
 - After confirm, generates a short WhatsApp reply to paste back into the existing chat (items, GHS total, amount, memo, SEP-7 link, and a note about the QR), with a copy button. StallPay does not send WhatsApp messages itself.
 - Runs a background agent loop (and `npm run agent` for a one-shot) that proposes the next step for every exception and puts it in an approval queue. Details below.
 
@@ -65,7 +65,7 @@ WhatsApp chat (copy/paste)          Seller's own wallet (signs refunds and cash-
 |  public/  dashboard (plain HTML + JS)                                                         |
 |  parser -> review -> invoice (memo, M address, SEP-7, QR) -> WhatsApp reply to paste back      |
 |  poll loop (every POLL_MS): Horizon sync -> matcher -> exception ledger -> agent -> proposals  |
-|  proof log (data/proofs.json)   store (data/store.json)   approval queue (human decides)      |
+|  merchant proof log       SQLite financial state       approval queue (human decides)      |
 |  /mock-anchor/*  MOCK SEP-10 + SEP-24 anchor (labelled MOCK)                                  |
 +-----------------------------------------------------------------------------------------------+
         |  Horizon (testnet)                      |  SEP-10 / SEP-24
@@ -76,7 +76,7 @@ WhatsApp chat (copy/paste)          Seller's own wallet (signs refunds and cash-
 - **Server:** `src/index.ts` (Express 5). REST API under `/api/*`, dashboard from `public/`.
 - **Matching:** `src/matcher.ts` is pure and unit-tested. Order: muxed id first, then SP- memo; then asset and amount decide paid / underpaid / overpaid; anything else is unmatched with a reason.
 - **Agent:** `src/agent.ts`, `src/agentDecide.ts` (deterministic rules), `src/agentPolicy.ts` (approval policy), optional `src/agentLlm.ts` for wording only.
-- **Storage:** JSON files in `data/` (gitignored). Store updates are serialised in-process. This is a single-user prototype, not a multi-tenant database.
+- **Storage:** Single-host transactional SQLite in the private data directory, with merchant partitioning, revision checks, durable approvals and recovery procedures. See [database operations](docs/v2-database-operations.md).
 - **Keys:** the merchant and test buyer keys live only in `.env` (gitignored). The dashboard never receives secret keys.
 
 ## The human-approved agent loop
@@ -92,32 +92,41 @@ Every action waits in a pending-approval queue. Approval is required for message
 
 ## Requirements
 
-- Node 22 or later
+- Node 24 or later (built-in SQLite)
 - Network access to Stellar Testnet and Friendbot
 
-## Run it
+## Run it (local merchant dashboard)
+
+Use a fresh private data directory and a protected random 32-byte base64
+`STALLPAY_MASTER_KEY` (for example, generate it locally with `openssl rand -base64 32`).
+Set `STALLPAY_PROVISION_EMAIL` and `STALLPAY_PROVISION_PASSWORD` through protected
+environment variables. Then:
 
 ```bash
-npm install
-cp .env.example .env
-npm run setup
+npm ci
+npm run typecheck
 npm test
-npm run demo
-npm run agent
+npm run merchant:create
 npm start
 ```
 
-Then open http://localhost:3000.
+Open http://localhost:3000 and sign in. Generated merchant wallets are unfunded;
+for an isolated funded Testnet demo, import **only disposable Testnet keys**
+using `npm run merchant:create -- --import-testnet-keys`. The operator must provision
+the correct merchant identity before importing legacy JSON, following the
+[database migration and recovery runbook](docs/v2-database-operations.md).
+No public signup or Mainnet is available. Read [merchant authentication](docs/v2-merchant-auth.md)
+for credentials, session and operator management.
 
 ### Testnet demo, step by step
 
-1. `npm install`, `cp .env.example .env`, `npm run setup` (creates and funds a merchant and a test buyer with Friendbot).
+1. In a **separate disposable, unregistered CLI data directory**, `npm ci`, `cp .env.example .env`, `npm run setup` (creates and funds merchant and test buyer with Friendbot). Never run reset/demo scripts against authenticated merchant data.
 2. `npm test` and `npm run typecheck` (no network needed).
 3. `npm run demo`: resets the local ledger, creates invoices and sends real testnet XLM payments (exact, short, over, no memo), then runs the agent. It prints stellar.expert links.
 4. USDC: `npm run trustline`, then fund the buyer with testnet USDC from the [Circle faucet](https://faucet.circle.com) (manual), then `npm run demo:usdc`.
 5. Muxed, sponsorship, fee-bump, refund: `npm run sponsor-seller`, then `npm run demo:step2 -- --approve-test-transaction` (needs about 7 testnet USDC on the buyer).
 6. MOCK cash-out: `npm run mock-anchor:setup`, then `npm run demo:cashout -- --approve-test-transaction` (needs 2 testnet USDC on the merchant). Add `--testanchor` to try SDF's test anchor (you fill its web form in a browser).
-7. `npm start` and open http://localhost:3000 to do the same from the dashboard.
+7. Use a separate fresh authenticated data directory and provision the disposable keys as above to run the dashboard. For legacy JSON, provision and import using the migration runbook; do not silently attach an existing unscoped SQLite ledger to a login.
 
 The demo scripts sign refunds and anchor payments with test keys to stand in for the seller's wallet. That is test code only; the app itself never signs them. Testnet is reset every few months, so you may need to run `npm run setup` again.
 
@@ -247,13 +256,13 @@ The mock anchor is served by the same app under `/mock-anchor/` (every response 
 
 In `npm run demo:cashout -- --approve-test-transaction` the script fills the MOCK form for you and then signs the anchor payment with the merchant key, to stand in for the seller's wallet. That is test code only. With `--testanchor` you fill SDF's form yourself in a browser when the script prints the link.
 
-Current limits: cash-out is from the merchant account (not the sponsored seller account). SeevCash remains disabled pending verified Testnet access. No real Ghana anchor is wired in. The app is loopback-only, not an authenticated merchant or multi-tenant service. The single-host file store is durable but not a production database.
+Current limits: cash-out is from the merchant account (not the sponsored seller account). SeevCash remains disabled pending verified Testnet access. No real Ghana anchor is wired in. The app is loopback-only with authenticated merchant isolation and transactional SQLite. This local single-host implementation is not a production deployment.
 
-The cash-out API requires a stable `Idempotency-Key` header (16–128 letters/digits/underscore/hyphen) on `POST /api/cashouts`. Repeat the same key and exact terms to recover a lost response; do not create a new key to repeat an ambiguous start. `POST /api/cashouts/:id/approve` accepts the current review revision. A changed provider quote cannot replace an approved plan. See [V2 hardening verification](docs/v2-hardening-verification.md) for the local security boundary and remaining gates.
+The cash-out API requires a stable `Idempotency-Key` header (16–128 letters/digits/underscore/hyphen) on `POST /api/cashouts`. Repeat the same key and exact terms to recover a lost response; do not create a new key to repeat an ambiguous start. `POST /api/cashouts/:id/approve` accepts the current review revision. A changed provider quote cannot replace an approved plan. See [merchant infrastructure verification](docs/v2-merchant-infrastructure.md) and [V2 hardening verification](docs/v2-hardening-verification.md) for security boundaries and remaining gates.
 
 ## Payment proof log
 
-Horizon and Stellar RPC do not keep history forever (RPC keeps events for about 7 days), so StallPay keeps its own record. Every sync writes one row per payment to `data/proofs.json`:
+Horizon and Stellar RPC do not keep history forever (RPC keeps events for about 7 days), so StallPay keeps its own record. Every sync writes one merchant-scoped proof row per payment to `stallpay.sqlite`:
 
 - kind (`payment` in, `payout` out of the merchant account such as a refund the seller sent from their own wallet, `sponsorship` for a sponsored seller account, or `cashout` for an anchor withdrawal status)
 - transaction hash and stellar.expert testnet link
@@ -263,7 +272,7 @@ Horizon and Stellar RPC do not keep history forever (RPC keeps events for about 
 - status (`paid`, `underpaid`, `overpaid`, `unmatched`, `sent`, `refund_sent`) and, for unmatched, the reason
 - when StallPay first recorded it and when it last changed
 
-Rows are never deleted. A demo ledger reset (`npm run demo`) clears invoices but keeps proofs. If the seller later links an unmatched payment to an invoice, its row is updated, not duplicated. Older rows without a ledger number get it looked up on the next sync.
+Proof rows are maintained separately from invoices. A demo reset is for a fresh disposable CLI database only; consumed authorizations cannot be deleted or overwritten by a reset. If the seller later links an unmatched payment to an invoice, its row is updated, not duplicated. Older rows without a ledger number get it looked up on the next sync.
 
 See it at `GET /api/proofs`, in the "Payment proofs" table on the dashboard, or with `npm run proofs`. `data/` is gitignored, so proofs stay on the machine running StallPay.
 
@@ -285,7 +294,7 @@ The sample order does not need a language model. If a messy message does not mat
 - No users, no customers, no live shop, no revenue. Tropi Twist is the demo shop name.
 - The mobile money cash-out is a MOCK. No anchor for Ghana is connected yet, and no real MoMo payout happens. SDF's test anchor works end to end but pays out to a fake bank account.
 - StallPay does not send WhatsApp messages. The seller copies replies into the chat.
-- Single-merchant prototype with JSON-file storage, no login, and no rate limits on the API. It is meant to run on the seller's own machine, not on the public internet.
+- Local-only merchant authentication, tenant-scoped data, transactional SQLite, rate limits and audit logs are implemented. Public HTTPS deployment, distributed capacity, external key custody, and real Ghana settlement remain unverified.
 - The cash-out runs from the merchant account, and SEP-10 signs in with the merchant key.
 - M-address SEP-7 links have not been tested in a real wallet app yet; the main QR keeps the G address plus memo.
 - A refund sent without the `RF-` memo does not close its proposal automatically.
