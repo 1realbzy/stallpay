@@ -42,3 +42,42 @@ node --import tsx scripts/verify-authenticated-testnet-cashout.ts --approve-test
 ```
 
 The runner is not part of the default deterministic regression suite. No keys, session credentials or runtime JSON/SQLite records are included in git.
+
+## Actual authenticated SQLite withdrawal on integrated commit
+
+**PASS** at integrated commit `cae2ff56cbf93b341ece6c0f8074bb8d28098ecd` on 2026-12-22. A separate clean worktree and fresh SQLite database were used; two synthetic merchant identities were provisioned, one importing the disposable Testnet merchant and anchor keys and the other generated solely for the cross-merchant isolation check. The app bound only to loopback, with polling disabled during the explicit runner. No live provider other than official Stellar Testnet was involved.
+
+The Circle faucet's previously accepted single request eventually delivered 20 canonical Testnet USDC while waiting; the merchant had 22 canonical Testnet USDC before the second withdrawal. There were no duplicate faucet requests. All funds were disposable Testnet assets.
+
+The authenticated runner exercised login/session cookie and CSRF enforcement, started a MOCK withdrawal, submitted the simulated MoMo form, refreshed a reviewable plan, verified the XDR was withheld before authorization, explicitly approved its exact revision, verified the approved unsigned envelope independently, signed as the disposable merchant and submitted **exactly once**. It then verified the transaction and payment from official Horizon and waited for independently simulated payout reconciliation.
+
+| Integrated evidence | Verified value |
+| --- | --- |
+| Tested runtime | `cae2ff56cbf93b341ece6c0f8074bb8d28098ecd` |
+| Test merchant ID | `716feac0-585c-425d-bbe2-bb3ebd3aa9a1` |
+| Withdrawal ID | `bc8208bb-d51d-4afb-8c11-52c017ccf74e` |
+| Mock transaction ID | `47c77a7b-36d0-49ac-abd7-050c2acbdc7a` |
+| Approval revision | `8d3e9a3d7286420a6b3471fc0bb191802b1b6828e3bde2f8c53f209084f991b5` |
+| Approval and single-use consumption time | 2026-12-22T15:44:42.927Z |
+| Approval expiry | 2026-12-22T16:44:42.000Z |
+| Approved envelope hash = confirmed hash | `1602e7c06bb8a3a221800a2dadfee1f3aa3ea1feccd6bb2da6e1fff4494ea960` |
+| [Independent Horizon transaction](https://horizon-testnet.stellar.org/transactions/1602e7c06bb8a3a221800a2dadfee1f3aa3ea1feccd6bb2da6e1fff4494ea960) | Successful; ledger 6386126; exactly one payment |
+| [Independent Horizon operations](https://horizon-testnet.stellar.org/transactions/1602e7c06bb8a3a221800a2dadfee1f3aa3ea1feccd6bb2da6e1fff4494ea960/operations) | Exact sender, recipient, canonical issuer, 2.0000000 amount, hash, successful payment |
+| Sender and destination | Same disposable merchant and mock anchor documented above |
+| Memo (text) | `MOCKWD-E3716B2BC1` |
+| Ledger closure | 2026-12-22T15:44:47Z |
+| Merchant USDC balance before → after | 22.0000000 → 20.0000000 |
+| Mock anchor USDC before → after | 2.0000000 → 4.0000000 |
+| App status | incomplete → pending_user_transfer_start → pending_anchor → completed |
+| Financial operation state | starting → started → review → released → funded → completed |
+| Ledger verified | true |
+| Simulated payout reference | `MOCK-MOMO-DA9D3AB3` |
+| App independently reconciled simulated settlement | 2026-12-22T15:44:54.446Z |
+
+### Database and isolation after actual transaction
+
+After the runner, a separate read-only SQLite query verified schema version 1, `PRAGMA integrity_check` = `ok`, one completed financial operation for the merchant, stored original terms hash exactly equal to confirmed ledger hash, approval actor `authenticated-merchant`, matching merchant ID, approval session owned by that merchant, matching successful approval audit completion, and persisted session revocation after logout. The stored provider token and interactive URL were encrypted (sealed format). The financial record remained completed and its payout reference matched the simulated anchor result.
+
+A separate HTTP session for the second merchant saw zero withdrawals and zero proof records; cross-merchant approval of the actual completed withdrawal ID and revision returned HTTP 400 and created no financial operations for that tenant. A request without authentication returned HTTP 401. The second session was then revoked.
+
+No raw secrets, passwords, bearer tokens, private DB, or runtime financial files were included in git or the review bundle. **Only Testnet ledger execution was real. Mobile-money settlement was simulated.** No SeevCash authentication, transactions or real money were involved.
