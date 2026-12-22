@@ -23,3 +23,40 @@ node --import tsx scripts/verify-external-wallet-testnet-cashout.ts --approve-te
 The runner verifies authenticated clerk role, signs only a valid mock SEP-10 challenge matching the local merchant wallet, rejects replay of the consumed challenge, prepares a 2-USDC withdrawal, verifies unsigned XDR is withheld, checks clerk approval denial, then logs out and uses separate approver MFA. It compares exact revision and approved unsigned envelope and verifies approval replay denial before the local wallet signs the exact payment. It submits once; if uncertain, preserve the expected hash and reconcile on official Horizon rather than sending again. No raw XDR, signing secret or bearer credentials are printed.
 
 Acceptance requires a successful exact approved payment observed on official Testnet Horizon, canonical issuer, exact amount and memo, from the expected merchant to its mock anchor, plus separate simulated settlement evidence and matching durable principal/audit/reconciliation state. A mock payout reference alone cannot establish ledger completion. The merchant wallet remains separate from server and provisioning, and the database external-wallet marker must not contain encrypted merchant seed material. The runner is deliberately not included in ordinary automated tests.
+
+## Executed release verification (PASS)
+
+**2026-12-22**, tested exact runtime commit `b2953eed4678ab732bbf943986f802c537bac294`, clean Git archive outside canonical repository, independent `npm ci` confirmed Stellar SDK 16.4.1 with patched Axios 1.22.0; typecheck passed. Three newly generated disposable wallets were funded only with official Testnet Friendbot and canonical USDC trustlines. A bounded official Testnet direct path payment received 4.0000000 canonical Testnet USDC for 1.8875485 disposable XLM (maximum 2 XLM), confirmed via Horizon at 23:14:52Z, hash [585de694403e…af7b](https://horizon-testnet.stellar.org/transactions/585de694403eb81f6435f226110f5cf27e284a47c9cd4264e6acb4d35190af7b). No faucet credential, Mainnet or real funds were used.
+
+The first run authenticated and logged out but failed an external network read because the sanitized process environment omitted the environment's sanctioned proxy configuration. Read-only SQLite confirmed **zero financial operations**, no challenge or start request, and no transaction submission. A fresh MFA login resumed only the pre-submission workflow with the existing approved proxy configuration. The single withdrawal submission below was never repeated.
+
+| Evidence | Verified value |
+| --- | --- |
+| Merchant public key | `GCFHF2PVTOMKVFKS2JG2UVKBUEEW7YT2YHWWDB4ADROQZ6EXHGXFJK23` |
+| Mock anchor public key | `GDP26JGKZBBX42QK7H3MQJCNXOUMC2T33V5PYFVUJ66O5FX3J24DTGQ2` |
+| Authenticated merchant ID | `772a6707-8d65-4632-b7df-ee204359dbfa` |
+| Preparing principal (clerk) | `c27c1b28-0f7d-4fa6-b4a1-2a5fc3329d88` |
+| Separate approval principal | `12f702b3-44cb-4dac-9f22-c4bfa113238f` |
+| Challenge binding consumed replay (new key) | HTTP 400 |
+| Clerk attempts approval | HTTP 403 |
+| Approval revision replay | HTTP 400 |
+| Withdrawal ID | `4372fe8e-4b06-45e3-b423-784ae8db3e6f` |
+| Mock transaction ID | `f519f094-e59c-497a-a0cf-7935e0748062` |
+| Exact approved revision | `7ae9912556104a7379a084f496982b09c5b72e1311c20e23669baee98ada1bba` |
+| Approval consumed | 2026-12-22T23:19:39.183Z |
+| Expiry | 2026-12-23T00:19:38.000Z |
+| Approved hash = ledger hash | `3153bf450fd26503b66da7c430b01e4f1fc493bf49ff23ecc943d47dd53c1fd7` |
+| [Independent Horizon transaction](https://horizon-testnet.stellar.org/transactions/3153bf450fd26503b66da7c430b01e4f1fc493bf49ff23ecc943d47dd53c1fd7) | Successful, ledger 6391586, exactly one payment |
+| [Independent Horizon operations](https://horizon-testnet.stellar.org/transactions/3153bf450fd26503b66da7c430b01e4f1fc493bf49ff23ecc943d47dd53c1fd7/operations) | Sender and destination match; 2.0000000 canonical Testnet USDC |
+| Memo | `MOCKWD-CE88DD54B8` (text) |
+| Ledger closure | 2026-12-22T23:19:47Z |
+| Merchant balance before → after | 4.0000000 → 2.0000000 USDC |
+| Mock anchor balance before → after | 0.0000000 → 2.0000000 USDC |
+| App status | incomplete → pending_user_transfer_start → pending_anchor → completed |
+| App ledger verified | true |
+| Simulated payout reference | `MOCK-MOMO-08271B75` |
+| Independently reconciled simulated settlement | 2026-12-22T23:20:02.975Z |
+
+Independent read-only SQLite checks established `merchant_key='external:v1'` and matching merchant public key, with no merchant seed provided to the provisioning or server processes. The operation's preparation and approval principals were distinct and matched the clerk and approver; approval stored the authenticated principal/session and fresh MFA timestamp. Approval audit success and logout revocation persisted, authorization consumed once, exact stored approved hash equaled confirmed ledger hash, and financial operation count was exactly **one**. SQLite integrity, foreign keys, schema and authenticated audit all passed; chain length 58 events.
+
+Only official Stellar Testnet ledger payment was real execution; the mobile money payout was local simulation. The server was stopped. The fixture and raw secret/database files were excluded from git and any bundle. This test does not establish an external Ghana payout, SeevCash onboarding, production custody certification or regulatory approval.
