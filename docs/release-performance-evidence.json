@@ -1,0 +1,324 @@
+{
+  "baselineCommit": "d4bbb1ee64d100507109830942a90c7108c1d36c",
+  "baselineProfiled": {
+    "node": "v24.24.0",
+    "platform": "linux",
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "visibleCpus": 9,
+    "merchantCount": 4,
+    "invoiceCountPerMerchant": 10,
+    "ledgerCalls": 16,
+    "databaseBytes": 651264,
+    "stages": [
+      {
+        "name": "mfa-login",
+        "auditFullVerifications": 56,
+        "auditVerificationMs": 90.71401500000002,
+        "requests": 4,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "200": 4
+        },
+        "wallMs": 380.08482700000013,
+        "throughputRps": 10.52396653550182,
+        "p50Ms": 304.71436399999993,
+        "p95Ms": 364.7744560000001,
+        "p99Ms": 364.7744560000001,
+        "maxMs": 364.7744560000001,
+        "cpuMs": 807.518,
+        "peakRssMiB": 230.421875,
+        "eventLoopP95Ms": 37.093375
+      },
+      {
+        "name": "invoice-create",
+        "auditFullVerifications": 1320,
+        "auditVerificationMs": 7060.551043999994,
+        "requests": 40,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "201": 40
+        },
+        "wallMs": 9937.09666,
+        "throughputRps": 4.025320611100909,
+        "p50Ms": 1001.4952620000004,
+        "p95Ms": 1917.2407509999994,
+        "p99Ms": 2306.353774000001,
+        "maxMs": 2306.353774000001,
+        "cpuMs": 7053.731,
+        "peakRssMiB": 200.69140625,
+        "eventLoopP95Ms": 587.202559
+      },
+      {
+        "name": "payment-reconciliation-first",
+        "auditFullVerifications": 172,
+        "auditVerificationMs": 1032.0638330000093,
+        "requests": 4,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "200": 4
+        },
+        "wallMs": 1270.7930160000014,
+        "throughputRps": 3.1476408428734985,
+        "p50Ms": 1269.277920999999,
+        "p95Ms": 1269.6401349999996,
+        "p99Ms": 1269.6401349999996,
+        "maxMs": 1269.6401349999996,
+        "cpuMs": 1087.91,
+        "peakRssMiB": 199.0703125,
+        "eventLoopP95Ms": 0.000511
+      },
+      {
+        "name": "payment-reconciliation-replay",
+        "auditFullVerifications": 444,
+        "auditVerificationMs": 3870.228631999984,
+        "requests": 12,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "200": 12
+        },
+        "wallMs": 4424.473458000002,
+        "throughputRps": 2.712187136822461,
+        "p50Ms": 1272.0591989999994,
+        "p95Ms": 2196.6103000000003,
+        "p99Ms": 2196.6103000000003,
+        "maxMs": 2196.6103000000003,
+        "cpuMs": 3853.981,
+        "peakRssMiB": 205.3203125,
+        "eventLoopP95Ms": 1243.611135
+      },
+      {
+        "name": "invoice-detail-read",
+        "auditFullVerifications": 880,
+        "auditVerificationMs": 16607.22417299992,
+        "requests": 40,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "200": 40
+        },
+        "wallMs": 19724.075782000004,
+        "throughputRps": 2.0279784179547518,
+        "p50Ms": 1631.4074200000032,
+        "p95Ms": 3248.213069999998,
+        "p99Ms": 4996.523624999998,
+        "maxMs": 4996.523624999998,
+        "cpuMs": 10860.447,
+        "peakRssMiB": 258.0390625,
+        "eventLoopP95Ms": 1184.890879
+      },
+      {
+        "name": "dashboard",
+        "auditFullVerifications": 240,
+        "auditVerificationMs": 3456.555803999974,
+        "requests": 12,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "200": 12
+        },
+        "wallMs": 3861.1542589999954,
+        "throughputRps": 3.1078789385399728,
+        "p50Ms": 1261.190505999999,
+        "p95Ms": 1722.882083000004,
+        "p99Ms": 1722.882083000004,
+        "maxMs": 1722.882083000004,
+        "cpuMs": 2874.784,
+        "peakRssMiB": 259.0390625,
+        "eventLoopP95Ms": 1461.714943
+      }
+    ],
+    "final": {
+      "auditEntries": 231,
+      "auditVerifyMs": 11.381609999996726,
+      "records": [
+        {
+          "kind": "decisions",
+          "count": 160
+        },
+        {
+          "kind": "invoices",
+          "count": 40
+        },
+        {
+          "kind": "payments",
+          "count": 40
+        },
+        {
+          "kind": "proofs",
+          "count": 40
+        },
+        {
+          "kind": "proposals",
+          "count": 40
+        }
+      ]
+    },
+    "syntheticLedger": true,
+    "combinedClientServerProcess": true
+  },
+  "optimized": {
+    "node": "v24.24.0",
+    "platform": "linux",
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "visibleCpus": 9,
+    "merchantCount": 4,
+    "invoiceCountPerMerchant": 10,
+    "ledgerCalls": 16,
+    "databaseBytes": 647168,
+    "stages": [
+      {
+        "name": "mfa-login",
+        "auditFullVerifications": 40,
+        "auditVerificationMs": 105.411492000002,
+        "requests": 4,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "200": 4
+        },
+        "wallMs": 778.4434689999998,
+        "throughputRps": 5.138459193624503,
+        "p50Ms": 485.79015900000013,
+        "p95Ms": 768.1355170000006,
+        "p99Ms": 768.1355170000006,
+        "maxMs": 768.1355170000006,
+        "cpuMs": 765.142,
+        "peakRssMiB": 218.734375,
+        "eventLoopP95Ms": 30.900223
+      },
+      {
+        "name": "invoice-create",
+        "auditFullVerifications": 880,
+        "auditVerificationMs": 4672.538518000025,
+        "requests": 40,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "201": 40
+        },
+        "wallMs": 7951.88179,
+        "throughputRps": 5.030255863499198,
+        "p50Ms": 774.9552100000001,
+        "p95Ms": 1709.1311180000002,
+        "p99Ms": 1728.0035439999992,
+        "maxMs": 1728.0035439999992,
+        "cpuMs": 5313.722,
+        "peakRssMiB": 195.4296875,
+        "eventLoopP95Ms": 418.119679
+      },
+      {
+        "name": "payment-reconciliation-first",
+        "auditFullVerifications": 112,
+        "auditVerificationMs": 693.0224440000129,
+        "requests": 4,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "200": 4
+        },
+        "wallMs": 945.6415969999998,
+        "throughputRps": 4.229932368341027,
+        "p50Ms": 941.8797880000002,
+        "p95Ms": 943.7756229999995,
+        "p99Ms": 943.7756229999995,
+        "maxMs": 943.7756229999995,
+        "cpuMs": 938.299,
+        "peakRssMiB": 199.9296875,
+        "eventLoopP95Ms": 0.000511
+      },
+      {
+        "name": "payment-reconciliation-replay",
+        "auditFullVerifications": 288,
+        "auditVerificationMs": 2614.5290610000047,
+        "requests": 12,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "200": 12
+        },
+        "wallMs": 3310.957794,
+        "throughputRps": 3.6243288941181833,
+        "p50Ms": 856.5116800000014,
+        "p95Ms": 1503.4447480000017,
+        "p99Ms": 1503.4447480000017,
+        "maxMs": 1503.4447480000017,
+        "cpuMs": 3096.498,
+        "peakRssMiB": 200.3046875,
+        "eventLoopP95Ms": 670.040063
+      },
+      {
+        "name": "invoice-detail-read",
+        "auditFullVerifications": 600,
+        "auditVerificationMs": 5237.852417000013,
+        "requests": 40,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "200": 40
+        },
+        "wallMs": 6680.442181000002,
+        "throughputRps": 5.98762760252082,
+        "p50Ms": 612.1783839999989,
+        "p95Ms": 1048.975093000001,
+        "p99Ms": 1072.2318659999983,
+        "maxMs": 1072.2318659999983,
+        "cpuMs": 6516.365,
+        "peakRssMiB": 212.0546875,
+        "eventLoopP95Ms": 397.148159
+      },
+      {
+        "name": "dashboard",
+        "auditFullVerifications": 156,
+        "auditVerificationMs": 1444.3859599999923,
+        "requests": 12,
+        "concurrency": 4,
+        "failures": 0,
+        "statuses": {
+          "200": 12
+        },
+        "wallMs": 1713.9191520000022,
+        "throughputRps": 7.001497116125337,
+        "p50Ms": 470.5428979999997,
+        "p95Ms": 810.6777729999994,
+        "p99Ms": 810.6777729999994,
+        "maxMs": 810.6777729999994,
+        "cpuMs": 1763.94,
+        "peakRssMiB": 258.9296875,
+        "eventLoopP95Ms": 233.963519
+      }
+    ],
+    "final": {
+      "auditEntries": 231,
+      "auditVerifyMs": 4.882889000000432,
+      "records": [
+        {
+          "kind": "decisions",
+          "count": 160
+        },
+        {
+          "kind": "invoices",
+          "count": 40
+        },
+        {
+          "kind": "payments",
+          "count": 40
+        },
+        {
+          "kind": "proofs",
+          "count": 40
+        },
+        {
+          "kind": "proposals",
+          "count": 40
+        }
+      ]
+    },
+    "syntheticLedger": true,
+    "combinedClientServerProcess": true
+  },
+  "notes": "Sequential measurements on shared cloud host; unrelated concurrent verification jobs and CPU contention limit wall-clock comparability. No real ledger requests. Client and app share process; CPU/RSS combined."
+}

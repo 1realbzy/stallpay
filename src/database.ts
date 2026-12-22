@@ -36,6 +36,12 @@ export function withImmediateTransaction<T>(db:DatabaseSync, fn:()=>T):T {
 }
 
 function migrateSchema(db:DatabaseSync,allowLegacyAuditBootstrap=false) {
+  // A current schema requires no DDL or write lock. Initialization and
+  // legacy migrations retain the transactional recheck below.
+  if(tableExists(db,"stallpay_schema_version")){
+    const row=db.prepare("SELECT version FROM stallpay_schema_version WHERE singleton=1").get() as {version:number}|undefined;
+    if(row?.version===SCHEMA_VERSION)return;
+  }
   withImmediateTransaction(db, () => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS stallpay_schema_version (
@@ -95,7 +101,7 @@ function migrateSchema(db:DatabaseSync,allowLegacyAuditBootstrap=false) {
   });
 }
 
-function openDatabaseInternal(allowLegacyAuditBootstrap=false):DatabaseSync {
+function openDatabaseInternal(allowLegacyAuditBootstrap=false,verifyAtOpen=true,requireRecoveryClear=false):DatabaseSync {
   assertAuditKey();
   mkdirSync(databaseDir,{recursive:true,mode:0o700});
   // Restrictive mode at creation, not just after SQLite opens the file.
@@ -107,12 +113,18 @@ function openDatabaseInternal(allowLegacyAuditBootstrap=false):DatabaseSync {
   try {
     db.exec("PRAGMA busy_timeout=10000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
     migrateSchema(db,allowLegacyAuditBootstrap);
-    verifyAuditIntegrity(db);
+    if(verifyAtOpen){
+      db.exec("BEGIN");
+      try{verifyAuditIntegrity(db);if(requireRecoveryClear)requireRecovered(db);db.exec("COMMIT");}
+      catch(error){db.exec("ROLLBACK");throw error;}
+    }
     return db;
   } catch(error) { db.close(); throw error; }
 }
 
 export function openDatabase():DatabaseSync { return openDatabaseInternal(); }
+// Authentication checks audit and recovery fence against the same snapshot.
+export function openRecoveredDatabase():DatabaseSync { return openDatabaseInternal(false,true,true); }
 export function migrateLegacyAuditDatabase():void {
   const existing=lstatSync(databasePath,{throwIfNoEntry:false});
   if(!existing||!existing.isFile()||existing.isSymbolicLink())throw new Error("Existing regular legacy database required.");
@@ -128,7 +140,8 @@ function readInTransaction(db:DatabaseSync,merchant:string,domain:Domain):Domain
 }
 export function readDomain(domain:Domain, merchant=currentMerchantId()):DomainSnapshot {
   merchantId(merchant);
-  const db=openDatabase();
+  // Explicit full verification inside the transaction below; no duplicate pre-transaction scan.
+  const db=openDatabaseInternal(false,false);
   try {
     db.exec("BEGIN");
     try { verifyAuditIntegrity(db); requireRuntimeScope(db,merchant); requireRuntimeSession(db,merchant); const snapshot=readInTransaction(db,merchant,domain); db.exec("COMMIT"); return snapshot; }
@@ -233,7 +246,8 @@ export function assertRecoveryCleared():void {
   try {db.exec("PRAGMA busy_timeout=10000");verifyAuditIntegrity(db);requireRecovered(db);}finally{db.close();}
 }
 export function acknowledgeRecovery(report:ReconciliationReport,dispositions:ReconciliationDisposition[]=[]):void {
-  const db=openDatabase();
+  // Explicit full verification inside the transaction below; no duplicate pre-transaction scan.
+  const db=openDatabaseInternal(false,false);
   try {
     withImmediateTransaction(db,()=>{
       verifyAuditIntegrity(db);
@@ -286,7 +300,8 @@ function replaceInTransaction(db:DatabaseSync,merchant:string,domain:Domain,vers
 }
 export function writeDomain(domain:Domain,version:number,metadata:Record<string,unknown>,entries:Entry[],merchant=currentMerchantId()):void {
   merchantId(merchant);
-  const db=openDatabase();
+  // Explicit full verification inside the transaction below; no duplicate pre-transaction scan.
+  const db=openDatabaseInternal(false,false);
   try { withImmediateTransaction(db,()=>{verifyAuditIntegrity(db);requireRuntimeScope(db,merchant);requireRuntimeSession(db,merchant,true);requireRuntimeWriteKeyVersion(db,merchant);replaceInTransaction(db,merchant,domain,version,metadata,entries);verifyAuditIntegrity(db);}); }
   finally { db.close(); }
 }
@@ -295,7 +310,8 @@ export function writeDomain(domain:Domain,version:number,metadata:Record<string,
 // of source files, and no migration triggered implicitly by an API request.
 export function importDomains(merchant:string,domains:{domain:Domain;metadata:Record<string,unknown>;entries:Entry[]}[],validateOwnership:(wallet:string|null)=>void):void {
   merchantId(merchant);
-  const db=openDatabase();
+  // Explicit full verification inside the transaction below; no duplicate pre-transaction scan.
+  const db=openDatabaseInternal(false,false);
   try {
     withImmediateTransaction(db,()=>{
       verifyAuditIntegrity(db);

@@ -1,5 +1,8 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { channel } from "node:diagnostics_channel";
+import { performance } from "node:perf_hooks";
+const verifyMetrics=channel("stallpay.audit.verify");
 
 const ZERO="0".repeat(64);
 const HEX=/^[a-f0-9]{64}$/;
@@ -18,8 +21,8 @@ export function assertAuditKey():Buffer {
   if(raw===process.env.STALLPAY_MASTER_KEY)throw new Error("Audit key and encryption master key must be different.");
   return key;
 }
-function hmac(label:string,data:unknown):string {
-  return createHmac("sha256",assertAuditKey()).update(label+"\0"+JSON.stringify(data)).digest("hex");
+function hmac(label:string,data:unknown,key=assertAuditKey()):string {
+  return createHmac("sha256",key).update(label+"\0"+JSON.stringify(data)).digest("hex");
 }
 function digest(data:unknown):string {return createHash("sha256").update(JSON.stringify(data)).digest("hex");}
 function equal(a:unknown,b:unknown):boolean {
@@ -43,16 +46,17 @@ function meta(db:DatabaseSync):ChainMeta {
   if(!m||m.format!==1||typeof m.chain_id!=="string"||!m.chain_id)throw new Error("Audit chain metadata missing or invalid.");
   return m;
 }
-function rowMac(chainId:string,row:Omit<ChainRow,"mac">):string {
-  return hmac("stallpay-audit-entry-v1",[chainId,row.seq,row.happened_at,row.kind,row.payload,row.previous_mac]);
+function rowMac(chainId:string,row:Omit<ChainRow,"mac">,key=assertAuditKey()):string {
+  return hmac("stallpay-audit-entry-v1",[chainId,row.seq,row.happened_at,row.kind,row.payload,row.previous_mac],key);
 }
 function verifyRows(db:DatabaseSync):{chainId:string;rows:ChainRow[];sequence:number;tailMac:string} {
   const {chain_id:chainId}=meta(db);
   const rows=db.prepare("SELECT seq,happened_at,kind,payload,previous_mac,mac FROM stallpay_audit_chain ORDER BY seq").all() as unknown as ChainRow[];
   if(!rows.length||rows[0].kind!=="genesis")throw new Error("Audit chain genesis missing.");
+  const key=assertAuditKey(); // validated on every traversal, never cached across transactions
   let previous=ZERO, sequence=0;
   for(const row of rows){
-    if(row.seq!==sequence+1||!Number.isSafeInteger(row.happened_at)||row.previous_mac!==previous||!equal(row.mac,rowMac(chainId,row)))
+    if(row.seq!==sequence+1||!Number.isSafeInteger(row.happened_at)||row.previous_mac!==previous||!equal(row.mac,rowMac(chainId,row,key)))
       throw new Error("Audit chain integrity verification failed.");
     let parsed:unknown;
     try{parsed=JSON.parse(row.payload);}catch{throw new Error("Audit chain payload invalid.");}
@@ -204,11 +208,14 @@ function verifyInside(db:DatabaseSync) {
   return {chainId:chain.chainId,sequence:chain.sequence,tailMac:chain.tailMac};
 }
 export function verifyAuditIntegrity(db:DatabaseSync):{chainId:string;sequence:number;tailMac:string} {
+  const began=verifyMetrics.hasSubscribers?performance.now():undefined;
+  try {
   assertAuditKey();
   if(db.isTransaction)return verifyInside(db);
   db.exec("BEGIN");
   try{const result=verifyInside(db);db.exec("COMMIT");return result;}
   catch(error){try{db.exec("ROLLBACK");}catch{}throw error;}
+  }finally{if(began!==undefined)verifyMetrics.publish({durationMs:performance.now()-began});}
 }
 function checkpointSignature(c:Omit<AuditCheckpoint,"signature">):string {
   return hmac("stallpay-external-checkpoint-v1",[c.format,c.chainId,c.sequence,c.tailMac,c.createdAt]);

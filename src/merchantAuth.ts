@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { openDatabase, withImmediateTransaction, assertRecoveryCleared } from "./database.ts";
+import { openDatabase, openRecoveredDatabase, withImmediateTransaction, assertRecoveryCleared } from "./database.ts";
 import type { Request, Response, RequestHandler } from "express";
 import { Keypair } from "@stellar/stellar-sdk";
 import { LEGACY_MERCHANT_ID, merchantContext, runWithMerchant, type MerchantContext } from "./merchantContext.ts";
@@ -16,7 +16,7 @@ type Principal={id:string;merchant_id:string;email:string;password_hash:string;s
 type Session={id:string;token_hash:string;merchant_id:string;principal_id:string|null;mfa_at:number|null;created_at:number;last_seen:number;revoked_at:number|null};
 export type AuthIdentity={merchant:MerchantContext;email:string;tokenHash:string;csrf:string;expiresAt:number;publicKey:string};
 function db():DatabaseSync{
- const c=openDatabase();try{assertRecoveryCleared();assertCurrentKeyVersion(c);return c;}catch(e){c.close();throw e;}
+ const c=openRecoveredDatabase();try{assertCurrentKeyVersion(c);return c;}catch(e){c.close();throw e;}
 }
 function use<T>(fn:(c:DatabaseSync)=>T):T{const c=db();try{return fn(c);}finally{c.close();}}
 function tx<T>(c:DatabaseSync,fn:()=>T):T{return withImmediateTransaction(c,()=>{assertCurrentKeyVersion(c);verifyAuditIntegrity(c);const result=fn();verifyAuditIntegrity(c);return result;});}
