@@ -88,7 +88,11 @@ async function startCashout(event) {
       body: JSON.stringify({ amount, anchor }),
     });
     sessionStorage.removeItem("stallpay-cashout-request:"+activeMerchantId);
-    status.textContent = `Withdrawal ${result.cashout.anchorTxId.slice(0, 8)}… created. Open the anchor form from the withdrawal below. Nothing was sent.`;
+    const cashout = result.cashout;
+    const reference = cashout.anchorTxId.slice(0, 8);
+    status.textContent = cashout.status === "incomplete"
+      ? `Withdrawal ${reference}… ready. Open the anchor form below. Nothing was sent.`
+      : `Withdrawal ${reference}… found. Check its current status below before taking any further action.`;
     await refresh();
   } catch (error) {
     status.textContent = unreliable(error) ? `${error.message} Check the withdrawal list first. If needed, retry the same amount and anchor to reuse the original request.` : error.message;
@@ -381,9 +385,11 @@ async function refresh(options = {}) {
 }
 function renderDashboard(data) {
   document.getElementById("merchant-key").innerHTML = `<a href="${data.merchantExplorerUrl}" target="_blank" rel="noreferrer">${data.merchantPublicKey}</a>`;
-  document.getElementById("merchant-balance").textContent = data.hasUsdcTrustline
-    ? `${data.balanceXlm} XLM · ${data.balanceUsdc} USDC`
-    : `${data.balanceXlm} XLM · no USDC trustline (npm run trustline)`;
+  const balancesAvailable = /^\d+(?:\.\d+)?$/.test(String(data.balanceXlm));
+  document.getElementById("merchant-balance").textContent = !balancesAvailable
+    ? "Testnet balance unavailable."
+    : data.hasUsdcTrustline ? `${data.balanceXlm} XLM · ${data.balanceUsdc} USDC`
+    : `${data.balanceXlm} XLM · USDC not configured. Contact the pilot operator.`;
   document.getElementById("rate-pill").textContent = `${data.ghsPerXlm} GHS = 1 XLM · ${data.ghsPerUsdc} GHS = 1 USDC (demo rates)`;
   renderProofs(data.proofs || []);
   renderCashouts(data.cashouts || []);
