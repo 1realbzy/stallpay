@@ -7,6 +7,7 @@ import { USDC_TESTNET_ISSUER } from "../src/assets.ts";
 import { horizon, loadBalances } from "../src/stellar.ts";
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+type Session = {merchantId:string;principalId:string;merchantPublicKey:string;role:string;permissions:string[];csrfToken:string};
 type View = {
   id: string; anchorTxId: string; mock: boolean; account: string; status: string;
   interactiveUrl: string; memoCheck: { ok: boolean } | null;
@@ -43,16 +44,19 @@ async function main() {
     return {data:await response.json() as T, cookie:response.headers.get("set-cookie")};
   };
   assert.equal((await request<{network:string}>("/api/health")).data.network,"testnet");
-  const loggedIn = await request<{merchantId:string;merchantPublicKey:string;csrfToken:string}>("/api/auth/login","POST",{email,password,otp});
+  const loggedIn = await request<Session>("/api/auth/login","POST",{email,password,otp});
   assert(loggedIn.cookie && loggedIn.data.csrfToken);
   cookie=loggedIn.cookie.split(";")[0];
   csrf=loggedIn.data.csrfToken;
   let submittedHash: string | undefined;
   try {
     assert.equal(loggedIn.data.merchantPublicKey,merchant.publicKey());
-    const signedIn=await request<{merchantId:string;merchantPublicKey:string}>("/api/auth/session");
+    const signedIn=await request<Session>("/api/auth/session");
     assert.equal(signedIn.data.merchantId,loggedIn.data.merchantId);
     assert.equal(signedIn.data.merchantPublicKey,merchant.publicKey());
+    assert(signedIn.data.principalId && signedIn.data.principalId===loggedIn.data.principalId, "Server-resolved staff principal must match the signed-in session.");
+    assert.equal(signedIn.data.role,"owner","Use the fixture owner for this combined prepare-and-approve runner.");
+    for(const permission of ["withdrawal.prepare","financial.approve","reconcile.run"])assert(signedIn.data.permissions?.includes(permission),"Required financial role permission absent.");
     const rootResponse=await fetch("https://horizon-testnet.stellar.org/",{redirect:"error",signal:AbortSignal.timeout(20000)});
     assert(rootResponse.ok,"Official Horizon Testnet unavailable.");
     const root=await rootResponse.json() as {network_passphrase:string};
@@ -61,7 +65,7 @@ async function main() {
     const anchorBefore = await loadBalances(anchor.publicKey());
     assert(balanceBefore.hasUsdcTrustline && Number(balanceBefore.usdc) >= 2 && anchorBefore.hasUsdcTrustline, "Canonical Testnet USDC unavailable. Do not submit.");
     if(preflight){
-      console.log(JSON.stringify({scope:"preflight only; no financial mutation",network:Networks.TESTNET,authenticatedMerchant:loggedIn.data.merchantId,merchantPublicKey:merchant.publicKey(),anchorPublicKey:anchor.publicKey(),merchantUsdc:balanceBefore.usdc,anchorUsdc:anchorBefore.usdc,ready:true},null,2));
+      console.log(JSON.stringify({scope:"preflight only; no financial mutation",network:Networks.TESTNET,authenticatedMerchant:loggedIn.data.merchantId,role:signedIn.data.role,principalId:signedIn.data.principalId,merchantPublicKey:merchant.publicKey(),anchorPublicKey:anchor.publicKey(),merchantUsdc:balanceBefore.usdc,anchorUsdc:anchorBefore.usdc,ready:true},null,2));
       return;
     }
     const started = await request<{cashout:View}>("/api/cashouts","POST",{anchor:"mock",amount:"2"},{"Idempotency-Key":randomUUID()});
@@ -112,7 +116,7 @@ async function main() {
     for(let i=0;i<20&&view.status!=="completed";i++){await wait(1200);view=await refresh();}
     assert.equal(view.status,"completed");assert.equal(view.memoCheck?.ok,true);assert(view.transaction?.external_transaction_id?.startsWith("MOCK-MOMO-"));
     const balanceAfter=await loadBalances(merchant.publicKey()), anchorAfter=await loadBalances(anchor.publicKey());
-    console.log(JSON.stringify({network:"Stellar Testnet (no real funds)",scope:"authenticated merchant actual canonical USDC ledger + simulated mock MoMo settlement",merchantId:loggedIn.data.merchantId,cashoutId:view.id,anchorTxId:view.anchorTxId,revision,expectedHash:expected,observedHash:observed.hash,ledgerClosedAt:observed.created_at,successful:observed.successful,source:pay.from,destination:pay.to,asset:pay.asset_code,issuer:pay.asset_issuer,amount:pay.amount,memo:observed.memo,merchantUsdcBefore:balanceBefore.usdc,merchantUsdcAfter:balanceAfter.usdc,anchorUsdcBefore:anchorBefore.usdc,anchorUsdcAfter:anchorAfter.usdc,appStatus:view.status,ledgerVerified:view.memoCheck.ok,simulatedPayoutReference:view.transaction?.external_transaction_id,history:view.history},null,2));
+    console.log(JSON.stringify({network:"Stellar Testnet (no real funds)",scope:"authenticated merchant actual canonical USDC ledger + simulated mock MoMo settlement",merchantId:loggedIn.data.merchantId,principalId:signedIn.data.principalId,role:signedIn.data.role,cashoutId:view.id,anchorTxId:view.anchorTxId,revision,expectedHash:expected,observedHash:observed.hash,ledgerClosedAt:observed.created_at,successful:observed.successful,source:pay.from,destination:pay.to,asset:pay.asset_code,issuer:pay.asset_issuer,amount:pay.amount,memo:observed.memo,merchantUsdcBefore:balanceBefore.usdc,merchantUsdcAfter:balanceAfter.usdc,anchorUsdcBefore:anchorBefore.usdc,anchorUsdcAfter:anchorAfter.usdc,appStatus:view.status,ledgerVerified:view.memoCheck.ok,simulatedPayoutReference:view.transaction?.external_transaction_id,history:view.history},null,2));
   } catch(error) {
     if(submittedHash) console.error("A Testnet submission was attempted for hash",submittedHash,"; reconcile that hash before taking another action.");
     throw error;

@@ -25,7 +25,7 @@ test("pilot fixture generation is network-free, private and never overwrites",()
     const child=(...args:string[])=>execFileSync(process.execPath,["--import","tsx","--import",block,"scripts/create-testnet-pilot-fixture.ts",...args],{encoding:"utf8",stdio:["ignore","pipe","pipe"]});
     const stdout=child("--dir",dir,"--port","19193");
     const entries=readdirSync(dir).sort();
-    assert.deepEqual(entries,["fixture.json","operator.env","server.env","wallet.env"]);
+    assert.deepEqual(entries,["fixture.json","keyring.json","operator.env","server.env","wallet.env"]);
     const m=JSON.parse(readFileSync(path.join(dir,"fixture.json"),"utf8"));
     assert.equal(m.network,Networks.TESTNET);
     assert.equal(m.port,19193);
@@ -41,7 +41,16 @@ test("pilot fixture generation is network-free, private and never overwrites",()
     assert.equal(new Set(Object.values(m.accounts)).size,3);
     assert.equal(server.NETWORK_PASSPHRASE,Networks.TESTNET);
     assert.equal(server.PUBLIC_URL,"http://127.0.0.1:19193");
-    assert(!stdout.includes(server.STALLPAY_MASTER_KEY!));
+    assert(!stdout.includes(server.STALLPAY_AUDIT_KEY!));
+    assert.equal(server.STALLPAY_KEY_VERSION,"pilot-v1");
+    assert.equal(server.STALLPAY_KEYRING_FILE,path.join(dir,"keyring.json"));
+    const keyring=JSON.parse(readFileSync(server.STALLPAY_KEYRING_FILE,"utf8"));
+    assert.equal(keyring.format,1);
+    assert.equal(Buffer.from(keyring.keys["pilot-v1"],"base64").length,32);
+    assert.equal(Buffer.from(server.STALLPAY_AUDIT_KEY!,"base64").length,32);
+    assert.notEqual(keyring.keys["pilot-v1"],server.STALLPAY_AUDIT_KEY);
+    assert(!stdout.includes(keyring.keys["pilot-v1"]));
+    assert.equal(server.STALLPAY_MASTER_KEY,undefined);
     assert(!stdout.includes(operator.STALLPAY_PROVISION_PASSWORD!));
     assert.equal(server.OPENAI_API_KEY,"");
     assert.equal(server.STALLPAY_LLM_KEY,"");

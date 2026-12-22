@@ -51,8 +51,11 @@ function createFixture(): Fixture {
   // Local wallet keys are NEVER part of the web server environment file.
   writePrivate(path.join(dir,"wallet.env"),env({MERCHANT_SECRET:keys.merchant.secret(),BUYER_SECRET:keys.buyer.secret(),ANCHOR_SECRET:keys.anchor.secret()}));
   writePrivate(path.join(dir,"operator.env"),env({STALLPAY_PROVISION_EMAIL:email,STALLPAY_PROVISION_PASSWORD:randomBytes(24).toString("hex"),STALLPAY_TESTNET_HTTP_BASE:`http://127.0.0.1:${port}`}));
+  const keyVersion="pilot-v1";
+  const keyringPath=path.join(dir,"keyring.json");
+  writePrivate(keyringPath,JSON.stringify({format:1,keys:{[keyVersion]:randomBytes(32).toString("base64")}},null,2)+"\n");
   writePrivate(path.join(dir,"server.env"),env({
-    STALLPAY_MASTER_KEY:randomBytes(32).toString("base64"),
+    STALLPAY_KEYRING_FILE:keyringPath,STALLPAY_KEY_VERSION:keyVersion,STALLPAY_AUDIT_KEY:randomBytes(32).toString("base64"),
     STALLPAY_DATA_DIR:path.join(dir,"data"),
     PORT:String(port), PUBLIC_URL:`http://127.0.0.1:${port}`, POLL_MS:"2147483647",
     NETWORK_PASSPHRASE:Networks.TESTNET, HORIZON_URL:"https://horizon-testnet.stellar.org", FRIENDBOT_URL:"https://friendbot.stellar.org",
@@ -62,7 +65,7 @@ function createFixture(): Fixture {
   writePrivate(path.join(dir,"fixture.json"),JSON.stringify(manifest,null,2)+"\n");
   console.log("Generated isolated disposable fixture (no network used):",dir);
   console.log(JSON.stringify(manifest,null,2));
-  console.log("wallet.env contains disposable private keys. Keep it local; never commit or send it. server.env contains the master key; keep it separately protected.");
+  console.log("wallet.env contains disposable private keys. Keep it local; never commit or send it. server.env contains the audit key and references the private keyring; keep both separately protected.");
   return manifest;
 }
 
