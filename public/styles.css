@@ -176,3 +176,5 @@ select, #max-chases {
 .card, .grid > *, #invoice-detail { min-width: 0; overflow-wrap: anywhere; }
 #cashout-form select { width: auto; max-width: 100%; }
 button, a { touch-action: manipulation; }
+.challenge-panel { flex: 1 0 100%; padding: .75rem; border: 1px solid var(--line); border-radius: 10px; }
+.challenge-panel textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }

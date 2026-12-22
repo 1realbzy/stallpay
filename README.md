@@ -93,35 +93,60 @@ Every action waits in a pending-approval queue. Approval is required for message
 ## Requirements
 
 - Node 24 or later (built-in SQLite)
-- Network access to Stellar Testnet and Friendbot
+- Install dependencies with `npm ci`. Only the optional live Testnet workflow requires network access after installation.
 
-## Run it (local merchant dashboard)
+## Offline release rehearsal (recommended first)
 
-Use a fresh private data directory, a protected random 32-byte base64 `STALLPAY_MASTER_KEY` (or explicitly versioned local keyring), and a different random 32-byte base64 `STALLPAY_AUDIT_KEY`. Generate both in a protected secret manager. Every database-backed command requires the audit key. See [key management](docs/v2-pilot-key-management.md).
-Set `STALLPAY_PROVISION_EMAIL` and `STALLPAY_PROVISION_PASSWORD` through protected
-environment variables. Then:
+From a clean checkout with no `.env`:
 
 ```bash
 npm ci
 npm run typecheck
 npm test
+npm run demo:offline
+```
+
+This creates a new private temporary ledger and four generated staff accounts, starts
+the real server on loopback, and verifies MFA, order review, invoices, payment
+matching and exceptions, exact refund and withdrawal review, and logout. Receipt
+input, the withdrawal ledger result and the mobile-money payout are **synthetic**.
+Only a local wallet sign-in challenge is signed. No payment envelope is signed or submitted. The run prints a sanitized checklist and
+removes the disposable fixture. It does not read an installed merchant's data.
+
+## Run the merchant-controlled Testnet dashboard
+
+Use a new private data directory, a protected local keyring or random 32-byte
+base64 `STALLPAY_MASTER_KEY`, and a separate random 32-byte base64
+`STALLPAY_AUDIT_KEY`. See [key management](docs/v2-pilot-key-management.md).
+Provision separately from server startup, using a **public Testnet wallet
+address** in `STALLPAY_MERCHANT_PUBLIC_KEY` and a protected email/password
+environment. Do not pass any wallet seeds or external signer secrets into the server.
+
+```bash
 npm run merchant:create
-# Enroll the owner in MFA via the trusted operator CLI. Redirect the secret
-# and one-use recovery codes to a private newly created file.
+# With STALLPAY_PROVISION_EMAIL set for that principal, keep enrollment output local.
 (umask 077; set -o noclobber; npm run merchant:admin -- enroll-mfa > /secure/path/owner-mfa.txt)
 npm start
 ```
 
-Open http://localhost:3000 and sign in with your email, password and authenticator code. Generated merchant wallets are unfunded;
-for an isolated funded Testnet demo, import **only disposable Testnet keys**
-using `npm run merchant:create -- --import-testnet-keys`. The operator must provision
-the correct merchant identity before importing legacy JSON, following the
-[database migration and recovery runbook](docs/v2-database-operations.md).
-No public signup or Mainnet is available. Read [merchant authentication](docs/v2-merchant-auth.md) for credentials, roles, MFA and operator management. An existing efdc8b4 SQLite database requires the explicit audit bootstrap/migration procedure before startup; never discard or replace its history.
+Visit the exact local address printed at startup. Use synthetic order data, distinct clerk
+and approver accounts, and authenticator codes. Prepare with one principal; review
+and approve with a different one. In merchant-controlled mode the wallet signs the
+anchor's Testnet sign-in challenge separately from the final payment. StallPay never
+asks you to paste the wallet's seed. Do not paste OTPs, enrollment output or signed
+transactions into chat or recordings.
 
-For the controlled pilot, use [the reproducible fixture and usability protocol](docs/v2-pilot-demo-and-usability.md), [Ghana compliance release gates](docs/v2-pilot-compliance.md), [merchant workflow walkthrough](docs/v2-pilot-ui.md), [key management](docs/v2-pilot-key-management.md), and [audit and disaster recovery](docs/v2-pilot-audit-recovery.md). No live pilot, production custody, or regulatory approval is claimed.
+The managed demo (`--managed-demo` or `--import-testnet-keys`) is **legacy,
+disposable Testnet only**. It is not evidence of noncustody. Use only a fresh fixture,
+never a personal wallet or existing merchant directory. No public signup, Mainnet,
+SeevCash or real mobile-money payout is available. For migration or recovery, use the
+[database operations runbook](docs/v2-database-operations.md); do not reset an installed database.
 
-### Testnet demo, step by step
+For the optional operator-run external-wallet demonstration, see the [reproducible wallet setup and signer protocol](docs/v2-release-external-wallet-testnet.md). See the [release and usability workflow](docs/v2-pilot-demo-and-usability.md),
+[operator authentication](docs/v2-merchant-auth.md), [merchant walkthrough](docs/v2-pilot-ui.md)
+and [Ghana compliance release gates](docs/v2-pilot-compliance.md). No production or regulatory approval is claimed.
+
+### Optional legacy Testnet demo, step by step
 
 1. In a **separate disposable, unregistered CLI data directory**, `npm ci`, `cp .env.example .env`, `npm run setup` (creates and funds merchant and test buyer with Friendbot). Never run reset/demo scripts against authenticated merchant data.
 2. `npm test` and `npm run typecheck` (no network needed).

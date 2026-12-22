@@ -283,7 +283,18 @@
           <option value="testanchor">testanchor.stellar.org (SDF test anchor, bank form)</option>
           <option value="seevcash" disabled>SeevCash (waiting for verified Testnet access)</option>
         </select>
-        <button type="submit">Start Testnet withdrawal</button>
+        <div class="challenge-panel" id="cashout-external-challenge" hidden>
+          <p><strong>Authorize the anchor session</strong></p>
+          <p>Sign this Testnet sign-in challenge with the merchant-controlled wallet. Keep the anchor's existing signature. This is not the withdrawal payment.</p>
+          <label for="cashout-unsigned-challenge">Unsigned sign-in challenge (XDR)</label>
+          <textarea id="cashout-unsigned-challenge" rows="4" readonly spellcheck="false"></textarea>
+          <button type="button" class="secondary" id="cashout-copy-challenge">Copy challenge</button>
+          <label for="cashout-signed-challenge">Signed challenge envelope (XDR)</label>
+          <textarea id="cashout-signed-challenge" rows="4" maxlength="16000" autocomplete="off" spellcheck="false"></textarea>
+          <p class="muted">Paste only the signed transaction envelope. Never paste a recovery phrase, secret key or authenticator code here.</p>
+          <button type="button" class="secondary" id="cashout-clear-challenge">Discard challenge</button>
+        </div>
+        <button type="submit" id="cashout-start">Start Testnet withdrawal</button>
       </form>
       <p class="status" id="cashout-status" role="status"></p>
       <div id="cashout-list"><p class="muted">No cash-outs yet.</p></div>

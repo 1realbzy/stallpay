@@ -32,7 +32,7 @@ function unreliable(error) {
 function settlementStatus(cashout) {
   switch (cashout.status) {
     case "incomplete": return "Anchor form required";
-    case "pending_user_transfer_start": return cashout.paymentPlan?.sep7Tx ? "Approved. Waiting for wallet payment" : "Exact transaction needs review";
+    case "pending_user_transfer_start": return cashout.approval?.state === "released" || cashout.paymentPlan?.sep7Tx ? "Approved. Waiting for wallet payment" : "Exact transaction needs review";
     case "pending_user_transfer_complete":
     case "pending_stellar": return "Waiting for Testnet payment confirmation";
     case "pending_external":
@@ -68,6 +68,36 @@ document.getElementById("policy-form").addEventListener("submit", savePolicy);
 document.getElementById("cashout-form").addEventListener("submit", startCashout);
 
 let cashoutBusy = false;
+let externalWallet = false;
+let cashoutChallenge = null;
+
+const challengeBox = document.getElementById("cashout-external-challenge");
+const unsignedChallengeField = document.getElementById("cashout-unsigned-challenge");
+const signedChallengeField = document.getElementById("cashout-signed-challenge");
+const cashoutStart = document.getElementById("cashout-start");
+
+function resetCashoutChallenge() {
+  cashoutChallenge = null;
+  unsignedChallengeField.value = "";
+  signedChallengeField.value = "";
+  challengeBox.hidden = true;
+  cashoutStart.textContent = externalWallet ? "Get wallet sign-in challenge" : "Start Testnet withdrawal";
+}
+
+document.getElementById("cashout-copy-challenge").addEventListener("click", () =>
+  copyText(unsignedChallengeField.value, "Testnet sign-in challenge copied.", cashoutStatus));
+document.getElementById("cashout-clear-challenge").addEventListener("click", () => {
+  resetCashoutChallenge();
+  cashoutStatus.textContent = "Challenge discarded. Check existing withdrawal status before starting another request.";
+});
+for (const id of ["cashout-amount", "cashout-anchor"]) {
+  document.getElementById(id).addEventListener("change", () => {
+    if (cashoutChallenge) {
+      resetCashoutChallenge();
+      cashoutStatus.textContent = "Withdrawal details changed. Get a new wallet sign-in challenge.";
+    }
+  });
+}
 async function startCashout(event) {
   event.preventDefault();
   if (cashoutBusy) return;
@@ -82,12 +112,40 @@ async function startCashout(event) {
     const previous = JSON.parse(sessionStorage.getItem("stallpay-cashout-request:"+activeMerchantId) || "null");
     const request = previous?.amount === amount && previous?.anchor === anchor ? previous : { amount, anchor, key: crypto.randomUUID() };
     sessionStorage.setItem("stallpay-cashout-request:"+activeMerchantId, JSON.stringify(request));
+    let authorization = {};
+    if (externalWallet) {
+      if (!cashoutChallenge || cashoutChallenge.amount !== amount || cashoutChallenge.anchor !== anchor) {
+        resetCashoutChallenge();
+        const result = await api("/api/cashouts/challenge", { method: "POST", body: JSON.stringify({ anchor }) });
+        if (typeof result.challengeXdr !== "string" || !/^[a-f0-9]{64}$/i.test(result.challengeBinding))
+          throw new Error("The anchor did not return a valid sign-in challenge.");
+        if (amount !== document.getElementById("cashout-amount").value || anchor !== document.getElementById("cashout-anchor").value) {
+          status.textContent = "Withdrawal details changed while loading. Get a new challenge.";
+          return;
+        }
+        cashoutChallenge = { amount, anchor, binding: result.challengeBinding };
+        unsignedChallengeField.value = result.challengeXdr;
+        challengeBox.hidden = false;
+        cashoutStart.textContent = "Start Testnet withdrawal with signed challenge";
+        unsignedChallengeField.focus();
+        status.textContent = "Review and sign the Testnet sign-in challenge in your wallet. No payment was requested.";
+        return;
+      }
+      const signedChallenge = signedChallengeField.value.replace(/\s+/g, "");
+      if (!/^[A-Za-z0-9+/]{96,15998}={0,2}$/.test(signedChallenge)) {
+        status.textContent = "Paste the signed challenge envelope, not a wallet secret.";
+        signedChallengeField.focus();
+        return;
+      }
+      authorization = { signedChallenge, challengeBinding: cashoutChallenge.binding };
+    }
     const result = await api("/api/cashouts", {
       method: "POST",
       headers: { "content-type": "application/json", "Idempotency-Key": request.key },
-      body: JSON.stringify({ amount, anchor }),
+      body: JSON.stringify({ amount, anchor, ...authorization }),
     });
     sessionStorage.removeItem("stallpay-cashout-request:"+activeMerchantId);
+    resetCashoutChallenge();
     const cashout = result.cashout;
     const reference = cashout.anchorTxId.slice(0, 8);
     status.textContent = cashout.status === "incomplete"
@@ -95,7 +153,9 @@ async function startCashout(event) {
       : `Withdrawal ${reference}… found. Check its current status below before taking any further action.`;
     await refresh();
   } catch (error) {
-    status.textContent = unreliable(error) ? `${error.message} Check the withdrawal list first. If needed, retry the same amount and anchor to reuse the original request.` : error.message;
+    if (externalWallet) resetCashoutChallenge();
+    status.textContent = (externalWallet || unreliable(error))
+      ? `${error.message} Check the withdrawal list first. If needed, retry the same amount and anchor to reuse the original request.` : error.message;
   } finally { cashoutBusy = false; if (submitButton) submitButton.disabled = false; }
 }
 
@@ -117,10 +177,10 @@ function renderCashouts(cashouts) {
         <h3>${c.mock ? `<span class="pill warn">MOCK</span> ` : ""}${escapeHtml(c.anchor)} · <span class="badge">${escapeHtml(settlementStatus(c))}</span></h3>
         <p>${escapeHtml(t.amount_in || c.amountRequested)} USDC${t.amount_fee ? ` · fee ${escapeHtml(t.amount_fee)}` : ""}${t.amount_out ? ` · out ${escapeHtml(t.amount_out)} ${escapeHtml(String(t.amount_out_asset || "").replace("iso4217:", ""))}${c.mock ? " (mock rate)" : ""}` : ""}${t.momo_network ? ` · ${escapeHtml(t.momo_network)} ${escapeHtml(t.momo_number_masked || "")}${c.mock ? " (MOCK)" : ""}` : ""}</p>
         <p class="mono">Anchor tx ${escapeHtml(c.anchorTxId)}${t.withdraw_memo ? ` · memo ${escapeHtml(t.withdraw_memo)} (${escapeHtml(t.withdraw_memo_type || "text")})` : ""}</p>
-        ${c.status === "incomplete" && can("withdrawal.prepare") ? `<p><a href="${escapeHtml(c.interactiveUrl)}" target="_blank" rel="noreferrer">Open the anchor form${c.mock ? " (simulated)" : ""}</a></p>` : ""}
+        ${c.status === "incomplete" && c.interactiveUrl && can("withdrawal.prepare") ? `<p><a href="${escapeHtml(c.interactiveUrl)}" target="_blank" rel="noreferrer">Open the anchor form${c.mock ? " (simulated)" : ""}</a></p>` : c.status === "incomplete" ? `<p class="muted">Waiting for the original preparer to complete the anchor form.</p>` : ""}
         ${plan && c.status === "pending_user_transfer_start" ? `<p>Review ${escapeHtml(plan.amount)} USDC to <span class="mono">${escapeHtml(plan.destination)}</span> with memo <span class="mono">${escapeHtml(plan.memo)}</span>.</p>
           ${c.approval ? `<p>Expires ${escapeHtml(new Date(c.approval.expiresAt).toLocaleString())}</p>` : ""}
-          ${plan.sep7Tx && can("financial.approve") ? `<p>Approved unsigned transaction. Compare it against the withdrawal above before signing in a Testnet wallet.</p><p class="sep7 mono">${escapeHtml(plan.sep7Tx)}</p><button type="button" class="secondary" data-copy-wallet="${escapeHtml(plan.sep7Tx)}">Copy Testnet wallet request</button>` : c.approval?.state === "review" ? can("financial.approve") ? `<button type="button" data-cashout-approve="${escapeHtml(c.id)}" data-revision="${escapeHtml(c.approval.revision)}">Approve exact withdrawal</button>` : `<p class="muted">Waiting for a merchant approver.</p>` : ""}
+          ${plan.sep7Tx && can("financial.approve") ? `<p>Approved unsigned transaction. Compare it against the withdrawal above before signing in a Testnet wallet.</p><p class="sep7 mono">${escapeHtml(plan.sep7Tx)}</p><button type="button" class="secondary" data-copy-wallet="${escapeHtml(plan.sep7Tx)}">Copy Testnet wallet request</button>` : c.approval?.state === "review" ? can("financial.approve") ? `<button type="button" data-cashout-approve="${escapeHtml(c.id)}" data-revision="${escapeHtml(c.approval.revision)}">Approve exact withdrawal</button>` : `<p class="muted">Waiting for a separate merchant approver.</p>` : c.approval?.state === "released" ? `<p class="muted">The unsigned wallet request is available only in the original approver’s session.</p>` : ""}
           ` : ""}
         ${c.memoCheck ? `<p>${c.memoCheck.ok ? "Ledger check: the payment matches the original plan." : `Memo check failed: ${escapeHtml(c.memoCheck.problems.join(" "))}`}</p>` : ""}
         ${c.status === "unknown_settlement" ? `<p class="muted">Settlement is not verified. Do not send another payment. Check status again.</p>` : ""}
@@ -532,7 +592,7 @@ function renderInvoice(view) {
       <button type="button" class="secondary" id="copy-sep7">Copy SEP-7 link</button>
       ${invoice.sep7Muxed ? `<button type="button" class="secondary" id="copy-sep7-muxed">Copy SEP-7 link (muxed)</button>` : ""}
     </div>
-    ${can("testnet.sponsor") ? `<details class="test-actions" ${testToolsWereOpen ? "open" : ""}>
+    ${!externalWallet && can("testnet.sponsor") ? `<details class="test-actions" ${testToolsWereOpen ? "open" : ""}>
     <summary>Test payment tools</summary>
     <p class="muted">These sample scenarios submit actual Stellar Testnet transactions using the configured demo buyer. They do not move real funds.</p>
     <div class="row">
@@ -581,6 +641,7 @@ async function copyText(value, success, status = invoiceStatus) {
 }
 
 async function demoPay(body) {
+  if (externalWallet || !can("testnet.sponsor")) return;
   await runOnce("demo-payment", null, async () => {
     invoiceStatus.textContent = "Submitting a payment from the demo buyer account on Stellar Testnet…";
     invoiceDetail.querySelectorAll('[id^="pay-"]').forEach(button => { button.disabled = true; });
@@ -682,6 +743,8 @@ function showSession(session) {
   csrfToken = session?.csrfToken || "";
   activeMerchantId = session?.merchantId || "";
   activePrincipalId = session?.principalId || "";
+  externalWallet = session?.externalWallet === true;
+  resetCashoutChallenge();
   document.getElementById("merchant-app").hidden = !signedIn;
   document.getElementById("auth-panel").hidden = signedIn;
   document.getElementById("signed-in-merchant").textContent = session ? `${session.email} · ${session.role || "merchant"}` : "";
@@ -787,6 +850,8 @@ function proposalCard(proposal, actionable = false) {
          ${proposal.refund.sep7Tx && can("financial.approve") ? `<p>Unsigned Testnet wallet request. Review it before signing; approval alone does not send it.</p><p class="sep7 mono">${escapeHtml(proposal.refund.sep7Tx)}</p>` : ""}
          ${proposal.refund.xdr && can("financial.approve") ? `<p class="label">Unsigned Testnet XDR</p><pre class="xdr">${escapeHtml(proposal.refund.xdr)}</pre>` : ""}`
       : "",
+    proposal.refund && proposal.status === "approved" && !proposal.refund.sep7Tx && !proposal.refund.xdr
+      ? '<p class="muted">The unsigned wallet request is available only in the original approver’s session.</p>' : "",
     proposal.matches?.length
       ? `<ol>${proposal.matches.map((match) => `<li><span class="mono">${escapeHtml(match.memo)}</span> (score ${match.score}): ${escapeHtml(match.reason)}</li>`).join("")}</ol>`
       : "",

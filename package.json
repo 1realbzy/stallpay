@@ -24,7 +24,8 @@
     "proofs": "tsx scripts/proofs.ts",
     "db": "node --import tsx scripts/database.ts",
     "test": "node --import tsx --test --test-concurrency=2 tests/*.test.ts",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "demo:offline": "node --import tsx scripts/rehearse-pilot-offline.ts"
   },
   "engines": {
     "node": ">=24"

@@ -4,6 +4,24 @@
 
 ## 1. Reproduce the demo
 
+### Default release rehearsal: no live network or wallet signing
+
+Use Node 24 or later and a clean checkout with no `.env`. Run `npm ci`, then
+`npm run demo:offline`. It starts the actual application on a private loopback port
+and generates an owner, clerk, approver and viewer plus disposable, unfunded
+simulator wallets. The application-level guard denies external sockets, DNS, TLS
+and fetch; keep OS network isolation on if available. No wallet seeds go into
+the application server's environment. It provisions the merchant by public address only; a temporary operator-process signer signs the mock anchor’s local sign-in challenge. Only synthetic buyer/anchor keys exist in the disposable database.
+
+Watch the sanitized report for real local MFA/sign-out, the GHS 45 order and
+saved invoices, exact/short/excess/unmatched fixture matches, duplicate receipt
+handling, separately authorized unsigned refund, and a mock 2-USDC withdrawal.
+The matcher uses clearly labeled synthetic receipt input; the simulated ledger
+and MoMo payout are injected locally. The report does not verify a new on-chain
+transfer or real payout. Reviewable historical on-chain evidence is separate.
+The runner revokes sessions on success and removes its temporary directory.
+
+
 The [recorded live evidence](v2-live-testnet-evidence.md) proves two historical 2-USDC transfers on official Stellar Testnet and separate locally simulated MoMo settlement. The latest authenticated pilot hardening changes (MFA and roles, custody/key management, limits, audit/recovery) are tested separately; prior transaction evidence is not proof of a new runtime's full completed flow.
 
 ### Read-only: no wallets, no new payment
@@ -16,7 +34,7 @@ node --import tsx scripts/recheck-testnet-evidence.ts --check-recorded-testnet
 
 This verifies the two **existing** approved transaction hashes, network passphrase, single successful operations, source/destination, canonical Circle Testnet USDC issuer, memo, amount, and historical ledger closure against official Horizon. It cannot establish a real mobile money payout, which was simulated in the earlier app runs. If Testnet history expires or resets, preserve the dated evidence and report the lookup as unavailable; do not substitute invented proofs.
 
-### Fresh fixture: no network by default
+### Legacy managed fixture setup: no network by default
 
 ```bash
 node --import tsx scripts/create-testnet-pilot-fixture.ts --port 19192
@@ -79,7 +97,7 @@ env -i PATH="$PATH" HOME="$HOME" STALLPAY_PILOT_OTP="$STALLPAY_PILOT_OTP" \
 unset STALLPAY_PILOT_OTP
 ```
 
-Use `--auth-preflight-only` for an unfunded fixture to test MFA login, server-resolved owner and principal, role permissions and logout without external network or a financial operation. Use the same command with `--preflight-only` instead of `--approve-test-transaction` for authenticated identity, official ledger network and fixture funding checks without starting a withdrawal. A separate fresh MFA code is required for each login. The runner checks the backend-resolved owner role, principal ID and required financial permissions. The owner signing workflow must have financial approval permission and recent MFA (under 10 minutes at approval). This demonstration chooses the permitted owner-role workflow; cashier/preparer/reviewer partition is separately exercised in deterministic security and usability tests. An old/reused code or a role lacking financial approval must fail; sign in with a fresh code before the task, never bypass the denial. If authentication fails before any withdrawal begins, use a fresh, not-yet-consumed MFA code after confirming no operation was created. If the account has reached a policy limit, stop rather than raising it for the demo.
+Use `--auth-preflight-only` for an unfunded fixture to test MFA login, server-resolved owner and principal, role permissions and logout without external network or a financial operation. Use the same command with `--preflight-only` instead of `--approve-test-transaction` for authenticated identity, official ledger network and fixture funding checks without starting a withdrawal. A separate fresh MFA code is required for each login. The runner checks the backend-resolved owner role, principal ID and required financial permissions. The owner signing workflow must have financial approval permission and recent MFA (under 10 minutes at approval). A legacy, single-owner managed fixture is distinct from a merchant-controlled or multi-staff fixture. In merchant-controlled or multi-staff workflows, a different eligible principal must prepare and approve; the integrated Testnet runner provisions and authenticates separate principals. One owner must not do both. An old/reused code or a role lacking financial approval must fail; sign in with a fresh code before the task, never bypass the denial. If authentication fails before any withdrawal begins, use a fresh, not-yet-consumed MFA code after confirming no operation was created. If the account has reached a policy limit, stop rather than raising it for the demo.
 
 The runner starts a 2-USDC MOCK withdrawal using a new stable key, verifies no XDR is released before approval, checks exact revision, source, recipient, asset/issuer, amount, memo and unsigned operation, obtains explicit authenticated approval, signs once as the disposable wallet, submits once, and checks the approved ledger hash and separate mock settlement. If submission times out, preserve the logged exact hash and reconcile it on official Testnet Horizon before doing anything else. **Never retry a submission or start a new cashout to hide an uncertain outcome.**
 
@@ -104,7 +122,7 @@ Use participant codes P01–P05; capture occupation/experience bands only if rel
 ### Facilitator setup
 
 - Use a dedicated laptop/loopback app and isolated fixture. Verify `npm test` and the local app health before every rehearsal. Provide a safe synthetic order sheet and synthetic payment slips (all cases clearly labeled). Never allow a real wallet or provider account on the machine.
-- Test with an owner and least-privileged cashier/preparer/reviewer roles supported by this release. Give each participant a distinct synthetic account; do not share logins, OTP or recovery codes. The owner and trusted operator can provision `clerk` (prepare/invoice; cannot approve), `approver` (approve/reconcile; cannot prepare), `viewer` (read-only), and `manager` (prepare/manage; cannot approve) via `merchant-admin.ts create-staff` with the isolated merchant ID, distinct protected email/password and `STALLPAY_STAFF_ROLE`. Optional `STALLPAY_STAFF_PERMISSIONS` may narrow, never expand, that role. Enroll MFA separately for each staff principal using that principal’s email and `merchant-admin.ts enroll-mfa`; protect one-time outputs. See the operator authentication runbook. The owner can prepare and approve; the implementation is not enforced two-person approval for owners. An authorized facilitator handles fixture enrollment only. The externally signed live Testnet flow, when enabled, uses the explicit runner; the participant never receives a private key.
+- Test with an owner and least-privileged cashier/preparer/reviewer roles supported by this release. Give each participant a distinct synthetic account; do not share logins, OTP or recovery codes. The owner and trusted operator can provision `clerk` (prepare/invoice; cannot approve), `approver` (approve/reconcile; cannot prepare), `viewer` (read-only), and `manager` (prepare/manage; cannot approve) via `merchant-admin.ts create-staff` with the isolated merchant ID, distinct protected email/password and `STALLPAY_STAFF_ROLE`. Optional `STALLPAY_STAFF_PERMISSIONS` may narrow, never expand, that role. Enroll MFA separately for each staff principal using that principal’s email and `merchant-admin.ts enroll-mfa`; protect one-time outputs. See the operator authentication runbook. Even an owner cannot approve their own preparation in a merchant-controlled or multi-staff fixture. The approver uses a fresh MFA session and releases the exact unsigned transaction to that session only. An authorized facilitator handles fixture enrollment only. The separately authorized live Testnet flow uses an external wallet kept by the trusted fixture operator; the app server and participants never receive the merchant wallet secret.
 - Use the verified historical proof for the default demo. For task branches such as wrong asset, payment delay, duplicate receipt or missing provider settlement, use deterministic synthetic ledger fixtures/test harness rather than sending multiple external transactions. If the current UI cannot load a scenario safely, mark the task blocked and use a scripted screenshot; never fake a measured app pass.
 - Establish the exact app commit and fixture ID, mock/actual mode, clock, and benchmark method. Disable optional AI/network parsing for the paired worksheet to avoid sending participant content or changing parser outputs. No WhatsApp message is actually sent; participants can copy a draft into a local text editor.
 - Counterbalance order: half the participant IDs use baseline workflow then StallPay; other half the reverse. Use equivalent but distinct cases, randomized in blocks to limit learning bias. Give equal training (five minutes per workflow). Do not guide during timed tasks unless the participant requests help; record assistance and failure.
