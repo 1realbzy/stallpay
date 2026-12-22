@@ -116,6 +116,7 @@ function verifyWalletRows(conn:DatabaseSync,ring:Keyring):void {
   if(!tableExists(conn,"merchant_accounts"))return;
   const rows=conn.prepare("SELECT id,merchant_key,buyer_key,anchor_key,merchant_public,buyer_public,anchor_public FROM merchant_accounts").all() as Record<string,string>[];
   for(const row of rows)for(const slot of ["merchant","buyer","anchor"]){
+    if(slot==="merchant"&&row.merchant_key==="external:v1"){Keypair.fromPublicKey(row.merchant_public);continue;}
     if(ciphertextVersion(row[slot+"_key"])!==ring.active)throw new Error("Wallet encryption version does not match active key.");
     const raw=decryptWithRing(row[slot+"_key"],row.id,slot,ring);
     let actual: string;

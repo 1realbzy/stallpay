@@ -24,7 +24,8 @@ export function horizon(): Horizon.Server {
 }
 
 export function merchantKeypair(): Keypair {
-  return Keypair.fromSecret(requireSecrets().merchantSecret);
+  const ctx=merchantContext();
+  return ctx?.externalWallet?Keypair.fromPublicKey(ctx.merchantPublicKey!):Keypair.fromSecret(requireSecrets().merchantSecret);
 }
 
 export function buyerKeypair(): Keypair {
@@ -162,6 +163,7 @@ export async function submitFeeBumpedPayment(innerXdr: string): Promise<{ hash: 
   const passphrase = config.networkPassphrase || Networks.TESTNET;
   const parsed = TransactionBuilder.fromXDR(innerXdr, passphrase);
   if (!(parsed instanceof Transaction)) throw new Error("Send a normal signed transaction, not a fee-bump.");
+  if(merchantContext()?.externalWallet)throw new Error("Fee sponsorship unavailable for merchant-controlled wallets.");
   const merchant = merchantKeypair();
   const check = checkFeeBumpPolicy(parsed, merchant.publicKey(), config.feeBumpMaxBaseFee);
   if (!check.ok) throw new Error(check.reason);

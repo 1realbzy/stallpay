@@ -37,7 +37,7 @@ export function routePermission(method:string,path:string):Permission|"session"|
  if(m==="GET"&&/^\/api\/invoices\/[^/]+$/.test(path))return "ledger.read";
  if(m==="GET"&&path==="/api/staff")return "staff.manage";
  if(m==="POST"&&["/api/parse","/api/invoices"].includes(path))return "invoice.write";
- if(m==="POST"&&path==="/api/cashouts")return "withdrawal.prepare";
+ if(m==="POST"&&["/api/cashouts","/api/cashouts/challenge"].includes(path))return "withdrawal.prepare";
  if(m==="GET"&&["/mock-anchor/auth","/mock-anchor/sep24/info","/mock-anchor/sep24/transaction","/mock-anchor/sep24/webapp"].includes(path))return "withdrawal.prepare";
  if(m==="POST"&&["/mock-anchor/auth","/mock-anchor/sep24/transactions/withdraw/interactive","/mock-anchor/sep24/webapp/submit"].includes(path))return "withdrawal.prepare";
  if(m==="POST"&&(/^\/api\/cashouts\/[^/]+\/approve$/.test(path)||/^\/api\/agent\/proposals\/[^/]+\/approve$/.test(path)))return "financial.approve";

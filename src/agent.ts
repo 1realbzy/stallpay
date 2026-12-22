@@ -15,6 +15,7 @@ import { enrichDecision } from "./agentLlm.ts";
 import { normalizePolicy } from "./agentPolicy.ts";
 import { invoiceBalances, linkPaymentToInvoice } from "./matcher.ts";
 import { prepareRefundPlan } from "./stellar.ts";
+import { preparationIdentity, merchantContext } from "./merchantContext.ts";
 import { merchantKeypair } from "./stellar.ts";
 import { getInvoice, loadStore, updateStore } from "./store.ts";
 import type {
@@ -118,6 +119,7 @@ async function applyDecision(
     };
   }
 
+  if(decision.action==="propose_refund" && merchantContext() && !merchantContext()?.principalId && (merchantContext()?.externalWallet||merchantContext()?.multiStaff))return {log:{...logBase,outcome:{status:"noop",detail:"Authenticated staff must prepare refund."}}};
   const proposal = await buildProposal(store, observation, decision, now);
   if (!decision.requiresApproval) {
     autoApprove(store, proposal, now, "Policy allows auto-approving this message draft. Nothing was sent.");
@@ -175,7 +177,7 @@ async function buildProposal(
       base.operationId = id;
       base.approvalRevision = terms.revision;
       base.approvalExpiresAt = terms.expiresAt;
-      financialOps(store).push({ id, kind: "refund", resourceId: base.id, state: "review", terms, history: [{ state: "review", at: now.toISOString(), detail: "Exact refund awaiting approval." }] });
+      financialOps(store).push({ id, preparation:preparationIdentity(), kind: "refund", resourceId: base.id, state: "review", terms, history: [{ state: "review", at: now.toISOString(), detail: "Exact refund awaiting approval." }] });
     }
   }
 

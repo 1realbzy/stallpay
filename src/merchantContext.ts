@@ -5,6 +5,9 @@ export const LEGACY_MERCHANT_ID = "local-demo";
 export type MerchantContext = {
   id: string;
   merchantSecret: string;
+  merchantPublicKey?: string;
+  externalWallet?: boolean;
+  multiStaff?: boolean;
   buyerSecret: string;
   anchorSecret: string;
   sessionId?: string;
@@ -34,3 +37,5 @@ export function approvalIdentity(): { merchantId: string; actor: "authenticated-
   return active ? { merchantId: active.id, actor: "authenticated-merchant", sessionId: active.sessionId, principalId:active.principalId, principalRole:active.role, mfaAt:active.mfaAt } :
     { merchantId: LEGACY_MERCHANT_ID, actor: "local-cli" };
 }
+
+export function preparationIdentity(){const ctx=merchantContext();return {merchantId:currentMerchantId(),principalId:ctx?.principalId,sessionId:ctx?.sessionId,separate:!!(ctx?.externalWallet||ctx?.multiStaff)};}

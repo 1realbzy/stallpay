@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { currentMerchantId } from "./merchantContext.ts";
 import { readDomain, writeDomain, serializeDomain, type DomainSnapshot } from "./database.ts";
 import path from "node:path";
-import { Horizon, Keypair, Networks, WebAuth } from "@stellar/stellar-sdk";
+import { Horizon, Keypair, Networks, TransactionBuilder, WebAuth } from "@stellar/stellar-sdk";
 import { assetKey, USDC_TESTNET_ISSUER } from "./assets.ts";
 import { compareXlm, subtractXlm } from "./catalogue.ts";
 import { config } from "./config.ts";
@@ -41,7 +41,7 @@ export type MockAnchorTx = Sep24Transaction & {
 
 export type MockAnchorState = {
   transactions: MockAnchorTx[];
-  tokens: Record<string, { account: string; exp: number }>;
+  tokens: Record<string, { account: string; exp: number; challengeHash?:string }>;
   cursor: string;
 };
 
@@ -261,7 +261,7 @@ export async function handleMockAnchor(
   try {
     if (method === "GET" && route === "/auth") {
       const account = url.searchParams.get("account") ?? "";
-      if (merchantContext() && account !== Keypair.fromSecret(merchantContext()!.merchantSecret).publicKey()) return { status: 403, body: { error: "Wrong merchant account" } };
+      if (merchantContext() && account !== (merchantContext()!.merchantPublicKey??Keypair.fromSecret(merchantContext()!.merchantSecret).publicKey())) return { status: 403, body: { error: "Wrong merchant account" } };
       const transaction = WebAuth.buildChallengeTx(anchor, account, endpoints.homeDomain, 300, passphrase, webAuthDomain);
       return { status: 200, body: { transaction, network_passphrase: passphrase } };
     }
@@ -269,11 +269,13 @@ export async function handleMockAnchor(
       const xdr = String(body.transaction ?? "");
       const { clientAccountID } = WebAuth.readChallengeTx(xdr, anchor.publicKey(), passphrase, endpoints.homeDomain, webAuthDomain);
       WebAuth.verifyChallengeTxSigners(xdr, anchor.publicKey(), passphrase, [clientAccountID], endpoints.homeDomain, webAuthDomain);
-      if (merchantContext() && clientAccountID !== Keypair.fromSecret(merchantContext()!.merchantSecret).publicKey()) return { status: 403, body: { error: "Wrong merchant account" } };
+      if (merchantContext() && clientAccountID !== (merchantContext()!.merchantPublicKey??Keypair.fromSecret(merchantContext()!.merchantSecret).publicKey())) return { status: 403, body: { error: "Wrong merchant account" } };
+      const challengeHash=TransactionBuilder.fromXDR(xdr,Networks.TESTNET).hash().toString("hex");
       const token = `mock.${randomBytes(18).toString("hex")}`;
       await withState((state) => {
         for(const [key,value] of Object.entries(state.tokens))if(value.exp<Date.now())delete state.tokens[key];
-        state.tokens[createHash("sha256").update(token).digest("hex")] = { account: clientAccountID, exp: Date.now() + 60 * 60 * 1000 };
+        if(Object.values(state.tokens).some(t=>t.challengeHash===challengeHash))throw new Error("SEP-10 challenge already consumed.");
+        state.tokens[createHash("sha256").update(token).digest("hex")] = { challengeHash, account: clientAccountID, exp: Date.now() + 60 * 60 * 1000 };
       });
       return { status: 200, body: { token, mock: true } };
     }
@@ -309,6 +311,13 @@ export async function handleMockAnchor(
         return found;
       });
       return { status: 200, body: { transaction: publicTx(tx) } };
+    }
+    if (["/sep24/webapp","/sep24/webapp/submit"].includes(route)&&(merchantContext()?.externalWallet||merchantContext()?.multiStaff)){
+      const id=method==="GET"?url.searchParams.get("id"):String(body.id??"");
+      const store=await loadStore();
+      const c=store.cashouts?.find(c=>c.anchorTxId===id);
+      const op=store.financialOperations?.find(o=>o.id===c?.operationId);
+      if(!op?.preparation?.principalId||op.preparation.principalId!==merchantContext()?.principalId)return {status:403,body:{error:"Only the original preparer may access this form."}};
     }
     if (method === "GET" && route === "/sep24/webapp") {
       const state = await loadMockAnchor();

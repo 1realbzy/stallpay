@@ -12,5 +12,7 @@ if(importKeys){
   if(!anchorSecret)throw new Error("Set disposable ANCHOR_SECRET.");
   keys={...secrets,anchorSecret};
 }
-const result=await provisionMerchant({email,password,legacy,keys});
+const merchantPublicKey=process.env.STALLPAY_MERCHANT_PUBLIC_KEY;
+if(!merchantPublicKey&&!importKeys&&!process.argv.includes("--managed-demo"))throw new Error("Set STALLPAY_MERCHANT_PUBLIC_KEY for merchant-controlled wallet, or explicitly select --managed-demo.");
+const result=await provisionMerchant({email,password,legacy,keys,merchantPublicKey});
 console.log(JSON.stringify(result,null,2));

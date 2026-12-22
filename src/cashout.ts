@@ -1,8 +1,9 @@
 import { sealProviderSecret, openProviderSecret } from "./merchantAuth.ts";
-import { merchantContext } from "./merchantContext.ts";
+import { activeHmacKey } from "./keyring.ts";
+import { preparationIdentity, merchantContext } from "./merchantContext.ts";
 import { authorizationBound, authorizationReleasable } from "./financial.ts";
-import { randomUUID } from "node:crypto";
-import { Horizon } from "@stellar/stellar-sdk";
+import { createHmac, timingSafeEqual, randomUUID } from "node:crypto";
+import { Horizon, Networks, TransactionBuilder, WebAuth } from "@stellar/stellar-sdk";
 import { assetKey, assetLabel } from "./assets.ts";
 import { config } from "./config.ts";
 import { anchorFor, type AnchorChoice } from "./cashoutProvider.ts";
@@ -67,11 +68,42 @@ export function proofFromCashoutStatus(record: CashoutRecord, t: Omit<Sep24Trans
   };
 }
 
-export async function startCashout(input: { anchor: AnchorChoice; amount: string; idempotencyKey: string }, deps: { provider?: typeof anchorFor } = {}): Promise<CashoutRecord> {
+function challengeScope(anchor:AnchorChoice,hash:string){
+  const ctx=merchantContext();
+  if(!ctx?.externalWallet||!ctx.sessionId||!ctx.principalId||ctx.requiredPermission!=="withdrawal.prepare")throw new Error("Authenticated external wallet preparer required.");
+  ctx.assertSessionActive?.();
+  return JSON.stringify([ctx.id,ctx.sessionId,ctx.principalId,anchor,hash]);
+}
+function challengeMac(anchor:AnchorChoice,hash:string){return createHmac("sha256",activeHmacKey()).update(challengeScope(anchor,hash)).digest("hex");}
+export async function withdrawalChallenge(anchor:AnchorChoice){
+  const merchant=merchantKeypair();
+  const {endpoints,fetchImpl}=await anchorFor(anchor);
+  const response=await (fetchImpl??fetch as never)(`${endpoints.webAuthEndpoint}?account=${merchant.publicKey()}`);
+  const json=await response.json() as {transaction?:string};
+  if(!response.ok||!json.transaction)throw new Error("SEP-10 challenge unavailable.");
+  const read=WebAuth.readChallengeTx(json.transaction,endpoints.signingKey,Networks.TESTNET,endpoints.homeDomain,new URL(endpoints.webAuthEndpoint).host);
+  if(read.clientAccountID!==merchant.publicKey())throw new Error("Challenge account mismatch.");
+  const hash=TransactionBuilder.fromXDR(json.transaction,Networks.TESTNET).hash().toString("hex");
+  return {challengeXdr:json.transaction,challengeBinding:challengeMac(anchor,hash)};
+}
+export async function startCashout(input: { anchor: AnchorChoice; amount: string; idempotencyKey: string; signedChallenge?:string; challengeBinding?:string }, deps: { provider?: typeof anchorFor } = {}): Promise<CashoutRecord> {
   if (!isStellarAmount(input.amount)) throw new Error("Enter a positive USDC amount with up to seven decimal places.");
   if (input.anchor === "seevcash") throw new Error("SeevCash disabled pending verified Testnet support.");
   const key = validRequestKey(input.idempotencyKey);
   const merchant = merchantKeypair();
+  const external=merchantContext()?.externalWallet;
+  let challengeHash:string|undefined;
+  let verifiedProvider:Awaited<ReturnType<typeof anchorFor>>|undefined;
+  if(external){
+    if(!input.signedChallenge||!input.challengeBinding||!/^[a-f0-9]{64}$/.test(input.challengeBinding))throw new Error("External wallet requires a signed SEP-10 challenge.");
+    challengeHash=TransactionBuilder.fromXDR(input.signedChallenge,Networks.TESTNET).hash().toString("hex");
+    if(!timingSafeEqual(Buffer.from(challengeMac(input.anchor,challengeHash)),Buffer.from(input.challengeBinding)))throw new Error("Challenge binding mismatch.");
+    verifiedProvider=await (deps.provider??anchorFor)(input.anchor);
+    const e=verifiedProvider.endpoints;
+    const result=WebAuth.readChallengeTx(input.signedChallenge,e.signingKey,Networks.TESTNET,e.homeDomain,new URL(e.webAuthEndpoint).host);
+    if(result.clientAccountID!==merchant.publicKey())throw new Error("Challenge account mismatch.");
+    WebAuth.verifyChallengeTxSigners(input.signedChallenge,e.signingKey,Networks.TESTNET,[merchant.publicKey()],e.homeDomain,new URL(e.webAuthEndpoint).host);
+  }
   const fingerprint = digest({ anchor: input.anchor, account: merchant.publicKey(), amount: canonicalAmount(input.amount) });
   let replay: CashoutRecord | undefined;
   const operationId = randomUUID();
@@ -87,13 +119,23 @@ export async function startCashout(input: { anchor: AnchorChoice; amount: string
         !op.resourceId && (op.state === "starting" || op.state === "unknown"))) {
       throw new Error("A matching withdrawal has an unresolved provider outcome. Reconcile before creating another request.");
     }
-    financialOps(store).push({ id: operationId, kind: "withdrawal", requestKey: key,
+    if(challengeHash&&financialOps(store).some(o=>o.challengeHash===challengeHash))throw new Error("SEP-10 challenge already consumed.");
+    financialOps(store).push({ id: operationId, preparation:preparationIdentity(), challengeHash, kind: "withdrawal", requestKey: key,
       requestFingerprint: fingerprint, state: "starting", history: [{ state: "starting", at: new Date().toISOString(), detail: "Reserved before provider request." }] });
   });
   if (replay) return replay;
   try {
-    const { endpoints, fetchImpl } = await (deps.provider ?? anchorFor)(input.anchor);
-    const token = await sep10Token(endpoints, merchant, config.networkPassphrase, fetchImpl);
+    const { endpoints, fetchImpl } = verifiedProvider??await (deps.provider ?? anchorFor)(input.anchor);
+    let token:string;
+    if(external){
+      const result=WebAuth.readChallengeTx(input.signedChallenge!,endpoints.signingKey,Networks.TESTNET,endpoints.homeDomain,new URL(endpoints.webAuthEndpoint).host);
+      if(result.clientAccountID!==merchant.publicKey())throw new Error("Challenge account mismatch.");
+      WebAuth.verifyChallengeTxSigners(input.signedChallenge!,endpoints.signingKey,Networks.TESTNET,[merchant.publicKey()],endpoints.homeDomain,new URL(endpoints.webAuthEndpoint).host);
+      const response=await (fetchImpl??fetch as never)(endpoints.webAuthEndpoint,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({transaction:input.signedChallenge})});
+      const body=await response.json() as {token?:string};
+      if(!response.ok||!body.token)throw new Error("SEP-10 signed challenge rejected.");
+      token=body.token;
+    }else token=await sep10Token(endpoints, merchant, config.networkPassphrase, fetchImpl);
     const started = await startInteractiveWithdraw(endpoints, token,
       { asset_code: "USDC", asset_issuer: USDC_TESTNET_ISSUER, account: merchant.publicKey(), amount: input.amount }, fetchImpl);
     const now = new Date().toISOString();
@@ -367,7 +409,7 @@ export function publicCashout(record: CashoutRecord, operations: import("./finan
   const released = authorizationReleasable(op) && op?.state === "released" && !op.ledgerHash && !!op.authorization && !!op.terms && op.authorization.revision === op.terms.revision && record.status === "pending_user_transfer_start" && Date.now() < Date.parse(op.authorization.expiresAt);
   const status = (record.status === "completed" && !verifiedCompletion(record, op)) || (op?.authorization && !authorizationBound(op)) ? "unknown_settlement" : record.status;
   let interactiveUrl="";
-  if(status==="incomplete"&&(!merchantContext()||merchantContext()?.permissions?.includes("withdrawal.prepare"))){
+  if(status==="incomplete"&&(!merchantContext()||merchantContext()?.permissions?.includes("withdrawal.prepare"))&&(!(merchantContext()?.externalWallet||merchantContext()?.multiStaff)||op?.preparation?.principalId===merchantContext()?.principalId)){
     try {
       const plain=openProviderSecret(record.interactiveUrl,record.operationId??record.id,"interactive");
       if(safeInteractive({...record,interactiveUrl:plain})) {

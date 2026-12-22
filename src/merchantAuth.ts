@@ -75,8 +75,10 @@ function normalizeEmail(value:unknown):string{
 }
 async function passwordHash(password:string,salt:string):Promise<string>{return (await derive(password,Buffer.from(salt,"hex"))).toString("hex");}
 function merchantContextFrom(row:Merchant,sessionId?:string,origin?:string,principal?:Principal,mfaAt?:number):MerchantContext{
- const ctx={id:row.id,merchantSecret:decryptSecret(row.merchant_key,row.id,"merchant"),buyerSecret:decryptSecret(row.buyer_key,row.id,"buyer"),anchorSecret:decryptSecret(row.anchor_key,row.id,"anchor"),sessionId,origin,principalId:principal?.id,role:principal?.role,permissions:principal?storedPermissions(principal.role,principal.permissions):undefined,mfaAt};
- if(Keypair.fromSecret(ctx.merchantSecret).publicKey()!==row.merchant_public||Keypair.fromSecret(ctx.buyerSecret).publicKey()!==row.buyer_public||Keypair.fromSecret(ctx.anchorSecret).publicKey()!==row.anchor_public)throw new Error("Merchant key integrity check failed.");
+ const externalWallet=row.merchant_key==="external:v1";
+ const multiStaff=use(c=>Number((c.prepare("SELECT count(*) AS n FROM merchant_principals WHERE merchant_id=?").get(row.id) as {n:number}).n)>1);
+ const ctx={id:row.id,externalWallet,multiStaff,merchantPublicKey:row.merchant_public,merchantSecret:externalWallet?"":decryptSecret(row.merchant_key,row.id,"merchant"),buyerSecret:decryptSecret(row.buyer_key,row.id,"buyer"),anchorSecret:decryptSecret(row.anchor_key,row.id,"anchor"),sessionId,origin,principalId:principal?.id,role:principal?.role,permissions:principal?storedPermissions(principal.role,principal.permissions):undefined,mfaAt};
+ if((externalWallet?Keypair.fromPublicKey(row.merchant_public).publicKey():Keypair.fromSecret(ctx.merchantSecret).publicKey())!==row.merchant_public||Keypair.fromSecret(ctx.buyerSecret).publicKey()!==row.buyer_public||Keypair.fromSecret(ctx.anchorSecret).publicKey()!==row.anchor_public)throw new Error("Merchant key integrity check failed.");
  return ctx;
 }
 function auditIn(c:DatabaseSync,action:string,outcome:string,merchantId?:string,sessionId?:string,principalId?:string,requestId?:string,happenedAt=Date.now()):void{
@@ -85,18 +87,20 @@ function auditIn(c:DatabaseSync,action:string,outcome:string,merchantId?:string,
 export function audit(action:string,outcome:string,merchantId?:string,sessionId?:string,requestId?:string,principalId?:string):void{
  use(c=>tx(c,()=>auditIn(c,action,outcome,merchantId,sessionId,principalId,requestId)));
 }
-export async function provisionMerchant(input:{email:string,password:string,legacy?:boolean,keys?:{merchantSecret:string,buyerSecret:string,anchorSecret:string}}):Promise<{id:string,email:string,merchantPublicKey:string,buyerPublicKey:string,anchorPublicKey:string}>{
+export async function provisionMerchant(input:{email:string,password:string,legacy?:boolean,merchantPublicKey?:string,externalDemoKeys?:{buyerSecret:string,anchorSecret:string},keys?:{merchantSecret:string,buyerSecret:string,anchorSecret:string}}):Promise<{id:string,email:string,merchantPublicKey:string,buyerPublicKey:string,anchorPublicKey:string}>{
  initializeMerchantAuth();
  const email=normalizeEmail(input.email);
  if(!email||typeof input.password!=="string"||input.password.length<12||input.password.length>128)throw new Error("Provide an email and password of 12–128 characters.");
- const id=input.legacy?LEGACY_MERCHANT_ID:randomUUID(),keys=input.keys??{merchantSecret:Keypair.random().secret(),buyerSecret:Keypair.random().secret(),anchorSecret:Keypair.random().secret()};
- const pubs=[keys.merchantSecret,keys.buyerSecret,keys.anchorSecret].map(k=>Keypair.fromSecret(k).publicKey());
+ const id=input.legacy?LEGACY_MERCHANT_ID:randomUUID(),keys=input.keys??{merchantSecret:Keypair.random().secret(),buyerSecret:input.externalDemoKeys?.buyerSecret??Keypair.random().secret(),anchorSecret:input.externalDemoKeys?.anchorSecret??Keypair.random().secret()};
+ if(input.externalDemoKeys&&!input.merchantPublicKey)throw new Error("External demo keys require public address.");
+ if(input.merchantPublicKey&&(input.keys||input.legacy))throw new Error("External wallet enrollment accepts public address only.");
+ const pubs=[input.merchantPublicKey?Keypair.fromPublicKey(input.merchantPublicKey).publicKey():Keypair.fromSecret(keys.merchantSecret).publicKey(),Keypair.fromSecret(keys.buyerSecret).publicKey(),Keypair.fromSecret(keys.anchorSecret).publicKey()];
  if(new Set(pubs).size!==3)throw new Error("Three distinct Testnet keys are required.");
  const salt=randomBytes(16).toString("hex"),ph=await passwordHash(input.password,salt);
  use(c=>tx(c,()=>{
   if(input.legacy&&c.prepare("SELECT 1 FROM merchant_records WHERE merchant_id=? LIMIT 1").get(id))throw new Error("Do not enroll an existing unscoped SQLite ledger. Provision a fresh authenticated database, then explicitly migrate verified legacy JSON; preserve the CLI database separately.");
   if(c.prepare("SELECT 1 FROM merchant_accounts WHERE merchant_public IN (?,?,?) OR buyer_public IN (?,?,?) OR anchor_public IN (?,?,?)").get(...pubs,...pubs,...pubs))throw new Error("A wallet is already enrolled.");
-  c.prepare("INSERT INTO merchant_accounts VALUES(?,?,?,?,?,?,?,?,?,?,0,?)").run(id,email,ph,salt,encryptSecret(keys.merchantSecret,id,"merchant"),encryptSecret(keys.buyerSecret,id,"buyer"),encryptSecret(keys.anchorSecret,id,"anchor"),...pubs,Date.now());
+  c.prepare("INSERT INTO merchant_accounts VALUES(?,?,?,?,?,?,?,?,?,?,0,?)").run(id,email,ph,salt,input.merchantPublicKey?"external:v1":encryptSecret(keys.merchantSecret,id,"merchant"),encryptSecret(keys.buyerSecret,id,"buyer"),encryptSecret(keys.anchorSecret,id,"anchor"),...pubs,Date.now());
   c.prepare("INSERT INTO merchant_principals(id,merchant_id,email,password_hash,salt,role,permissions,created_at) VALUES(?,?,?,?,?,?,?,?)").run(id,id,email,ph,salt,"owner",JSON.stringify(rolePermissions("owner")),Date.now());
   auditIn(c,"merchant.provision","success",id,undefined,id);
  }));
@@ -190,7 +194,7 @@ export async function login(req:Request,res:Response):Promise<void>{
  }));
  if(!merchant){audit("session.login","denied",p.merchant_id,undefined,undefined,p.id);res.status(401).json({error:"Invalid credentials or one-time code."});return;}
  setCookie(res,token,Math.floor(SESSION_MAX/1000));
- res.json({merchantId:p.merchant_id,principalId:p.id,email:p.email,role:p.role,permissions:storedPermissions(p.role,p.permissions),merchantPublicKey:merchant.merchant_public,csrfToken:csrfToken(token),expiresAt:now+SESSION_MAX,approvalFreshUntil:now+APPROVAL_MFA_MAX_AGE_MS});
+ res.json({merchantId:p.merchant_id,principalId:p.id,email:p.email,role:p.role,permissions:storedPermissions(p.role,p.permissions),externalWallet:merchant.merchant_key==="external:v1",merchantPublicKey:merchant.merchant_public,csrfToken:csrfToken(token),expiresAt:now+SESSION_MAX,approvalFreshUntil:now+APPROVAL_MFA_MAX_AGE_MS});
 }
 function lookup(req:Request):AuthIdentity|undefined{
  const token=tokenFrom(req);if(!token)return;
@@ -235,7 +239,7 @@ export const requireMerchant:RequestHandler=(req,res,next)=>{
  identity.merchant.assertSessionActive=()=>{if(!sessionActive(sessionId,merchantId,principalId,permission))throw new Error("Merchant session or permission expired or revoked.");};
  res.locals.identity=identity;res.setHeader("X-StallPay-Merchant",merchantId);res.setHeader("X-StallPay-Principal",principalId);
  const route=(
-  ["/api/auth/logout","/api/staff","/api/parse","/api/invoices","/api/cashouts","/api/proofs","/mock-anchor/sep24/webapp","/api/sync","/api/agent/run","/api/agent/policy","/api/demo-pay","/api/fee-bump","/mock-anchor/auth","/mock-anchor/sep24/webapp/submit","/mock-anchor/sep24/transactions/withdraw/interactive"].find(x=>req.path===x)
+  ["/api/auth/logout","/api/staff","/api/parse","/api/invoices","/api/cashouts","/api/cashouts/challenge","/api/proofs","/mock-anchor/sep24/webapp","/api/sync","/api/agent/run","/api/agent/policy","/api/demo-pay","/api/fee-bump","/mock-anchor/auth","/mock-anchor/sep24/webapp/submit","/mock-anchor/sep24/transactions/withdraw/interactive"].find(x=>req.path===x)
   ?? (/^\/api\/invoices\/[^/]+$/.test(req.path)?"/api/invoices/:id":/^\/api\/cashouts\/[^/]+\/(?:approve|refresh)$/.test(req.path)?"/api/cashouts/:id/"+req.path.split("/").at(-1):/^\/api\/agent\/proposals\/[^/]+\/(?:approve|reject)$/.test(req.path)?"/api/agent/proposals/:id/"+req.path.split("/").at(-1):"unmatched")
  );
  if(mutation)audit(req.method+" "+route,"attempt",merchantId,sessionId,requestId,principalId);
@@ -245,7 +249,7 @@ export const requireMerchant:RequestHandler=(req,res,next)=>{
 };
 export function sessionInfo(res:Response):void{
  const i=res.locals.identity as AuthIdentity;
- res.json({merchantId:i.merchant.id,principalId:i.merchant.principalId,role:i.merchant.role,permissions:i.merchant.permissions,email:i.email,merchantPublicKey:i.publicKey,csrfToken:i.csrf,expiresAt:i.expiresAt,approvalFreshUntil:(i.merchant.mfaAt??0)+APPROVAL_MFA_MAX_AGE_MS});
+ res.json({merchantId:i.merchant.id,principalId:i.merchant.principalId,role:i.merchant.role,permissions:i.merchant.permissions,email:i.email,externalWallet:!!i.merchant.externalWallet,merchantPublicKey:i.publicKey,csrfToken:i.csrf,expiresAt:i.expiresAt,approvalFreshUntil:(i.merchant.mfaAt??0)+APPROVAL_MFA_MAX_AGE_MS});
 }
 export function logout(res:Response):void{
  const i=res.locals.identity as AuthIdentity;

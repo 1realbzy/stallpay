@@ -1,5 +1,5 @@
 import { initializeMerchantAuth, listMerchantContexts, login, logout, requireMerchant, sessionInfo, staffList, type AuthIdentity } from "./merchantAuth.ts";
-import { runWithMerchant } from "./merchantContext.ts";
+import { merchantContext, runWithMerchant } from "./merchantContext.ts";
 import { assertRecoveryCleared } from "./database.ts";
 import express from "express";
 import { localDemoSecurity, localNotFound, safeHttpError } from "./httpSecurity.ts";
@@ -23,7 +23,7 @@ import {
 import { ROOT_DIR } from "./config.ts";
 import { loadProofs } from "./proofs.ts";
 import { parseAnchorChoice } from "./cashoutProvider.ts";
-import { approveCashout, publicCashout, publicProof, refreshCashout, refreshOpenCashouts, startCashout } from "./cashout.ts";
+import { withdrawalChallenge, approveCashout, publicCashout, publicProof, refreshCashout, refreshOpenCashouts, startCashout } from "./cashout.ts";
 import { handleMockAnchor, pollMockAnchor } from "./mockAnchor.ts";
 import { loadStore } from "./store.ts";
 import { explorerTxUrl, submitFeeBumpedPayment } from "./stellar.ts";
@@ -78,6 +78,7 @@ app.post("/api/fee-bump", async (req, res) => {
 
 // ── MOCK anchor (test double for a SEP-24 anchor; no real mobile money) ──
 app.all("/mock-anchor/*splat", async (req, res) => {
+  if(merchantContext()?.externalWallet&&!["/mock-anchor/sep24/webapp","/mock-anchor/sep24/webapp/submit"].includes(req.path)){res.status(403).json({error:"Use the bound StallPay wallet challenge flow."});return;}
   const url = new URL(req.originalUrl, config.publicUrl);
   const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v ?? "")]));
   const result = await handleMockAnchor(req.method, url, headers, (req.body ?? {}) as Record<string, unknown>);
@@ -98,11 +99,12 @@ app.get("/api/cashouts", async (_req, res) => {
   }
 });
 
+app.post("/api/cashouts/challenge",async(req,res)=>{try{res.json(await withdrawalChallenge(parseAnchorChoice(req.body?.anchor)));}catch(error){res.status(400).json({error:messageOf(error)});}});
 app.post("/api/cashouts", async (req, res) => {
   try {
     const anchor = parseAnchorChoice(req.body?.anchor);
     if (typeof req.body?.amount !== "string") throw new Error("Send the exact withdrawal amount as a decimal string.");
-    const record = await startCashout({ anchor, amount: req.body.amount, idempotencyKey: String(req.header("Idempotency-Key") ?? "") });
+    const record = await startCashout({ anchor, amount: req.body.amount, idempotencyKey: String(req.header("Idempotency-Key") ?? ""), signedChallenge:typeof req.body?.signedChallenge==="string"?req.body.signedChallenge:undefined, challengeBinding:typeof req.body?.challengeBinding==="string"?req.body.challengeBinding:undefined });
     res.status(201).json({ cashout: publicCashout(record, (await loadStore()).financialOperations) });
   } catch (error) {
     res.status(400).json({ error: messageOf(error) });

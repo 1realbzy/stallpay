@@ -57,6 +57,7 @@ assertTestnetConfiguration(config);
 
 export function requireSecrets(): { merchantSecret: string; buyerSecret: string } {
   const active = merchantContext();
+  if(active?.externalWallet)throw new Error("Server-side merchant signing is disabled for merchant-controlled wallets.");
   if (active) return { merchantSecret: active.merchantSecret, buyerSecret: active.buyerSecret };
   if (!config.merchantSecret || !config.buyerSecret) {
     throw new Error("Missing MERCHANT_SECRET or BUYER_SECRET. Run npm run setup first.");

@@ -21,6 +21,7 @@ function visitSecrets(conn:DatabaseSync,visit:(field:SecretField)=>void):{counts
   for(const row of rows) {
     for(const slot of ["merchant","buyer","anchor"] as const){
       const column=slot+"_key" as "merchant_key"|"buyer_key"|"anchor_key";
+      if(slot==="merchant"&&row.merchant_key==="external:v1"){Keypair.fromPublicKey(row.merchant_public);continue;}
       const pub=slot+"_public" as "merchant_public"|"buyer_public"|"anchor_public";
       visit({value:row[column],tenant:row.id,slot,target:row[pub],write:value=>{
         // column is a fixed internal role, never supplied by a client.

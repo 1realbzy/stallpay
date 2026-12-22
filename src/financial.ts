@@ -1,4 +1,4 @@
-import { approvalIdentity, canApproveFinancial, currentMerchantId, merchantContext } from "./merchantContext.ts";
+import { approvalIdentity, preparationIdentity, canApproveFinancial, currentMerchantId, merchantContext } from "./merchantContext.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { Networks, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { assetKey, type InvoiceAsset } from "./assets.ts";
@@ -24,6 +24,8 @@ export type FinancialOperation = {
   requestFingerprint?: string;
   state: "starting" | "unknown" | "started" | "review" | "released" | "funded" | "completed" | "exception";
   resourceId?: string;
+  preparation?: ReturnType<typeof preparationIdentity>;
+  challengeHash?: string;
   terms?: TransactionTerms;
   authorization?: { merchantId?:string; actor?: "authenticated-merchant" | "local-cli"; sessionId?:string; principalId?:string; principalRole?:import("./rbac.ts").StaffRole; mfaAt?:number; id: string; approvedAt: string; consumedAt: string; revision: string; expiresAt: string };
   ledgerHash?: string;
@@ -67,14 +69,18 @@ export function release(op: FinancialOperation, terms: TransactionTerms, revisio
   if (revision !== terms.revision || op.terms?.revision !== revision) throw new Error("Transaction revision is stale; review the exact payment again.");
   if (op.authorization || op.state !== "review") throw new Error("Authorization already consumed or transaction is not reviewable.");
   if (now.getTime() >= Date.parse(terms.expiresAt)) throw new Error("Transaction approval expired; no payment was authorized.");
-  op.authorization = { ...approvalIdentity(), id: randomUUID(), approvedAt: now.toISOString(), consumedAt: now.toISOString(), revision, expiresAt: terms.expiresAt };
+  const actor=approvalIdentity();
+  if(op.preparation?.separate||merchantContext()?.externalWallet||merchantContext()?.multiStaff){
+    if(!op.preparation?.principalId||op.preparation.merchantId!==actor.merchantId||op.preparation.principalId===actor.principalId)throw new Error("A different authenticated preparer and approver are required.");
+  }
+  op.authorization = { ...actor, id: randomUUID(), approvedAt: now.toISOString(), consumedAt: now.toISOString(), revision, expiresAt: terms.expiresAt };
   transition(op, "released", "Single-use authorization consumed to release exact unsigned transaction.", now);
 }
 export function authorizationBound(op?:FinancialOperation):boolean {
   return !!op?.authorization && op.authorization.merchantId===currentMerchantId() && (merchantContext()?op.authorization.actor==="authenticated-merchant" && !!op.authorization.sessionId:op.authorization.actor==="local-cli" || op.authorization.actor==="authenticated-merchant");
 }
 export function authorizationReleasable(op?:FinancialOperation):boolean{
-  return authorizationBound(op) && (!merchantContext() || !!op?.authorization?.principalId && typeof op.authorization.mfaAt==="number" && canApproveFinancial());
+  return authorizationBound(op) && (!merchantContext() || !!op?.authorization?.principalId && typeof op.authorization.mfaAt==="number" && canApproveFinancial() && merchantContext()?.principalId===op.authorization.principalId && merchantContext()?.sessionId===op.authorization.sessionId);
 }
 export function approvedLedger(op: FinancialOperation, hash: string, closedAt: string): boolean {
   const ts = Date.parse(closedAt);
