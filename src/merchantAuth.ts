@@ -7,7 +7,7 @@ import { LEGACY_MERCHANT_ID, merchantContext, runWithMerchant, type MerchantCont
 import { encryptSecret, decryptSecret, initializeKeyring, assertCurrentKeyVersion, activeHmacKey } from "./keyring.ts";
 import { appendIdentityAudit, appendMerchantAudit, verifyAuditIntegrity } from "./auditIntegrity.ts";
 import { generateTotpSecret, generateRecoveryCodes, matchTotp } from "./mfa.ts";
-import { isRole, rolePermissions, storedPermissions, isFreshMfa, routePermission, type StaffRole, type Permission } from "./rbac.ts";
+import { isRole, rolePermissions, storedPermissions, isFreshMfa, APPROVAL_MFA_MAX_AGE_MS, routePermission, type StaffRole, type Permission } from "./rbac.ts";
 
 const derive=(password:string,salt:Buffer)=>new Promise<Buffer>((resolve,reject)=>scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024},(error,result)=>error?reject(error):resolve(result)));
 const SESSION_IDLE=30*60_000,SESSION_MAX=8*60*60_000,COOKIE="stallpay_session";
@@ -190,7 +190,7 @@ export async function login(req:Request,res:Response):Promise<void>{
  }));
  if(!merchant){audit("session.login","denied",p.merchant_id,undefined,undefined,p.id);res.status(401).json({error:"Invalid credentials or one-time code."});return;}
  setCookie(res,token,Math.floor(SESSION_MAX/1000));
- res.json({merchantId:p.merchant_id,principalId:p.id,email:p.email,role:p.role,permissions:storedPermissions(p.role,p.permissions),merchantPublicKey:merchant.merchant_public,csrfToken:csrfToken(token),expiresAt:now+SESSION_MAX});
+ res.json({merchantId:p.merchant_id,principalId:p.id,email:p.email,role:p.role,permissions:storedPermissions(p.role,p.permissions),merchantPublicKey:merchant.merchant_public,csrfToken:csrfToken(token),expiresAt:now+SESSION_MAX,approvalFreshUntil:now+APPROVAL_MFA_MAX_AGE_MS});
 }
 function lookup(req:Request):AuthIdentity|undefined{
  const token=tokenFrom(req);if(!token)return;
@@ -231,7 +231,8 @@ export const requireMerchant:RequestHandler=(req,res,next)=>{
  if(permission==="financial.approve"&&!isFreshMfa(identity.merchant.mfaAt)){audit("http.mfa_freshness","denied",merchantId,sessionId,requestId,principalId);res.status(403).json({error:"Sign in again with a fresh one-time code before financial approval."});return;}
  if(!sessionActive(sessionId,merchantId,principalId,permission)){res.status(401).json({error:"Sign in required."});return;}
  if(mutation)use(c=>c.prepare("UPDATE merchant_sessions SET last_seen=? WHERE id=? AND revoked_at IS NULL").run(Date.now(),sessionId));
- identity.merchant.assertSessionActive=()=>{if(!sessionActive(sessionId,merchantId,principalId,"financial.approve"))throw new Error("Merchant session, approval permission or MFA expired or revoked.");};
+ identity.merchant.requiredPermission=permission;
+ identity.merchant.assertSessionActive=()=>{if(!sessionActive(sessionId,merchantId,principalId,permission))throw new Error("Merchant session or permission expired or revoked.");};
  res.locals.identity=identity;res.setHeader("X-StallPay-Merchant",merchantId);res.setHeader("X-StallPay-Principal",principalId);
  const route=(
   ["/api/auth/logout","/api/staff","/api/parse","/api/invoices","/api/cashouts","/api/proofs","/mock-anchor/sep24/webapp","/api/sync","/api/agent/run","/api/agent/policy","/api/demo-pay","/api/fee-bump","/mock-anchor/auth","/mock-anchor/sep24/webapp/submit","/mock-anchor/sep24/transactions/withdraw/interactive"].find(x=>req.path===x)
@@ -244,7 +245,7 @@ export const requireMerchant:RequestHandler=(req,res,next)=>{
 };
 export function sessionInfo(res:Response):void{
  const i=res.locals.identity as AuthIdentity;
- res.json({merchantId:i.merchant.id,principalId:i.merchant.principalId,role:i.merchant.role,permissions:i.merchant.permissions,email:i.email,merchantPublicKey:i.publicKey,csrfToken:i.csrf,expiresAt:i.expiresAt});
+ res.json({merchantId:i.merchant.id,principalId:i.merchant.principalId,role:i.merchant.role,permissions:i.merchant.permissions,email:i.email,merchantPublicKey:i.publicKey,csrfToken:i.csrf,expiresAt:i.expiresAt,approvalFreshUntil:(i.merchant.mfaAt??0)+APPROVAL_MFA_MAX_AGE_MS});
 }
 export function logout(res:Response):void{
  const i=res.locals.identity as AuthIdentity;

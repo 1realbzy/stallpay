@@ -128,7 +128,7 @@ export function readDomain(domain:Domain, merchant=currentMerchantId()):DomainSn
   const db=openDatabase();
   try {
     db.exec("BEGIN");
-    try { verifyAuditIntegrity(db); requireRuntimeScope(db,merchant); const snapshot=readInTransaction(db,merchant,domain); db.exec("COMMIT"); return snapshot; }
+    try { verifyAuditIntegrity(db); requireRuntimeScope(db,merchant); requireRuntimeSession(db,merchant); const snapshot=readInTransaction(db,merchant,domain); db.exec("COMMIT"); return snapshot; }
     catch(error) { db.exec("ROLLBACK"); throw error; }
   } finally { db.close(); }
 }
@@ -158,6 +158,23 @@ export function migrationWalletInTransaction(db:DatabaseSync,merchant:string):st
   return null;
 }
 
+// Recheck live role/session inside the domain transaction. A request that
+// started before a role change cannot commit after its session was revoked.
+// Background reconciliation deliberately has no human session.
+function requireRuntimeSession(db:DatabaseSync,merchant:string,write=false):void {
+  const ctx=merchantContext();
+  if(!ctx?.sessionId)return;
+  const permission=ctx.requiredPermission;
+  if(!ctx.principalId||!permission)throw new Error("An authenticated staff permission is required.");
+  if(write&&!["invoice.write","withdrawal.prepare","financial.approve","reconcile.run","agent.manage","testnet.sponsor"].includes(permission))
+    throw new Error("Read-only staff permission cannot mutate financial records.");
+  const row=db.prepare("SELECT s.created_at,s.last_seen,s.mfa_at,p.role,p.permissions FROM merchant_sessions s JOIN merchant_accounts a ON a.id=s.merchant_id JOIN merchant_principals p ON p.id=s.principal_id AND p.merchant_id=s.merchant_id WHERE s.id=? AND s.merchant_id=? AND s.principal_id=? AND s.revoked_at IS NULL AND a.disabled=0 AND p.disabled=0 AND p.totp_secret IS NOT NULL").get(ctx.sessionId,merchant,ctx.principalId) as {created_at:number,last_seen:number,mfa_at:number|null,role:string,permissions:string}|undefined;
+  const now=Date.now();
+  if(!row||!row.mfa_at||row.mfa_at>now||row.created_at>now||row.last_seen>now||now-row.created_at>=8*60*60_000||now-row.last_seen>=30*60_000||row.role!==ctx.role||row.mfa_at!==ctx.mfaAt||
+    (permission!=="session"&&!storedPermissions(row.role,row.permissions).includes(permission))||
+    (permission==="financial.approve"&&!isFreshMfa(row.mfa_at,now)))
+    throw new Error("Merchant session or permission expired or revoked before database access.");
+}
 type ApprovalFields={id?:string;merchantId?:string;actor?:string;sessionId?:string;principalId?:string;principalRole?:string;mfaAt?:number};
 function approvalOf(value:unknown):ApprovalFields|undefined {
   return (value as {authorization?:ApprovalFields}|null)?.authorization;
@@ -235,7 +252,7 @@ function replaceInTransaction(db:DatabaseSync,merchant:string,domain:Domain,vers
 export function writeDomain(domain:Domain,version:number,metadata:Record<string,unknown>,entries:Entry[],merchant=currentMerchantId()):void {
   merchantId(merchant);
   const db=openDatabase();
-  try { withImmediateTransaction(db,()=>{verifyAuditIntegrity(db);requireRuntimeScope(db,merchant);requireRuntimeWriteKeyVersion(db,merchant);replaceInTransaction(db,merchant,domain,version,metadata,entries);verifyAuditIntegrity(db);}); }
+  try { withImmediateTransaction(db,()=>{verifyAuditIntegrity(db);requireRuntimeScope(db,merchant);requireRuntimeSession(db,merchant,true);requireRuntimeWriteKeyVersion(db,merchant);replaceInTransaction(db,merchant,domain,version,metadata,entries);verifyAuditIntegrity(db);}); }
   finally { db.close(); }
 }
 

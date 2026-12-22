@@ -26,7 +26,7 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
   const {totpCode}=await import("../src/mfa.ts");
   const mfa=new Map<string,{secret:string,next:number}>();
   const enroll=(email:string)=>mfa.set(email,{secret:enrollPrincipalMfa({email}).secret,next:-1});
-  const otp=(email:string)=>{const m=mfa.get(email)!;return totpCode(m.secret,Date.now()+30_000*m.next++);};
+  const otp=async(email:string)=>{const remaining=30_000-Date.now()%30_000;if(remaining<5000)await pause(remaining+100);const m=mfa.get(email)!;return totpCode(m.secret,Date.now()+30_000*m.next++);};
   const {runWithMerchant}=await import("../src/merchantContext.ts");
   const {loadStore,updateStore}=await import("../src/store.ts");
   const {refreshCashout}=await import("../src/cashout.ts");
@@ -75,7 +75,7 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
       if(i===79)throw Error("App health unavailable");await pause(125);
     }
     async function login(email:string):Promise<Session>{
-      const r=await fetch(base+"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",origin:base},body:JSON.stringify({email,password,otp:otp(email)})});
+      const r=await fetch(base+"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",origin:base},body:JSON.stringify({email,password,otp:await otp(email)})});
       assert.equal(r.status,200);
       const set=r.headers.get("set-cookie")??"";assert.match(set,/HttpOnly/i);assert.match(set,/SameSite=Strict/i);assert.match(set,/Path=\//i);
       const j=await r.json();return {cookie:set.split(";")[0],csrf:j.csrfToken,merchantId:j.merchantId};

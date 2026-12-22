@@ -1,85 +1,174 @@
-# Merchant authentication: isolated Testnet deployment only
+# Merchant and staff access: isolated Testnet pilot
 
-The server still binds loopback only and requires a 32-byte random base64
-`STALLPAY_MASTER_KEY` in a protected environment. There is no public sign-up,
-public admin API, recovery email, real payment integration, or Mainnet. Create
-merchant identities using an authorized local operator, distinct disposable
-Testnet wallets, and operator-provided credentials of at least 12 characters.
+The application binds loopback only. It requires a protected encryption keyring
+(legacy local evaluation may use a random 32-byte base64
+`STALLPAY_MASTER_KEY`), and a separate `STALLPAY_AUDIT_KEY`. Use the
+versioned keyring and independent audit/checkpoint procedures described in the
+custody and recovery documents for pilot operation. Never commit either kind
+of key. There is no public signup, HTTP admin-write endpoint, production
+payment provider, or Mainnet. All local wallets must be disposable Testnet
+keys, even imported ones.
 
-## Provision and operate
+## Operator provisioning, enrollment and migration
 
-Use Node (see database requirements) and the same protected data directory for
-provisioning and application startup. Generate and store the master key securely
-(e.g. `openssl rand -base64 32` locally; do not paste the result into chat).
-Set `STALLPAY_PROVISION_EMAIL` and `STALLPAY_PROVISION_PASSWORD` in a protected
-process environment, run `node --import tsx scripts/merchant-create.ts`, and
-unset those credential variables afterward. Output contains identifiers and
-public wallet keys only. Generated wallets are unfunded; no faucet or financial
-operation runs during provisioning. For disposable existing Testnet wallets,
-provide MERCHANT_SECRET, BUYER_SECRET and ANCHOR_SECRET via protected env and use
-`--import-testnet-keys`. The three wallets and all enrolled wallets must be
-distinct. To associate the pre-existing local demonstration data, explicitly
-provision in a fresh authenticated data directory with `--legacy` using its original disposable Testnet keys and follow
-the database migration runbook. Never enroll a real or Mainnet-funded key.
+Use the supported Node version, the same protected data directory, and the
+same keyring and audit key throughout provisioning and application startup.
+Set `STALLPAY_PROVISION_EMAIL` and `STALLPAY_PROVISION_PASSWORD` using
+the protected process environment. Run
+`node --import tsx scripts/merchant-create.ts` to provision a tenant owner.
+It outputs only identity and public wallet keys. Generated keys are unfunded;
+this step never calls a faucet or submits a transaction. To enroll an existing
+disposable Testnet wallet set MERCHANT_SECRET, BUYER_SECRET, ANCHOR_SECRET
+and pass `--import-testnet-keys`. To associate verified *legacy JSON* use
+`--legacy` and the migration runbook; do not silently attach an existing
+unscoped SQLite ledger. Distinct wallets are mandatory across merchants.
 
-Start `npm start` with STALLPAY_MASTER_KEY and the same data directory. Sign in
-using the operator-provisioned account on the local page. API login is
-POST /api/auth/login with JSON email/password; its HttpOnly SameSite=Strict
-session cookie is required for every private route. GET /api/auth/session
-retrieves the session metadata and CSRF token, and all authenticated mutations
-(including logout, mock form and approvals) require X-CSRF-Token. The protected
-response header X-StallPay-Merchant identifies the actual session tenant; stale
-tabs reload rather than render another merchant's result. The loopback HTTP
-demo cannot use a Secure cookie by default; for future TLS-only operation
-STALLPAY_SECURE_COOKIE=true requires a separately designed/reviewed HTTPS
-deployment. Do not expose this app on an untrusted interface.
+For an owner from the previous authenticated release, the identity migration
+copies their existing tenant ID, login email/password digest and owner role
+into the principal table, preserving the wallet and ledger. All old
+password-only sessions are revoked; the migrated owner cannot sign in until
+MFA enrollment. The schema and identity changes are authenticated in an audit
+transaction. Take and verify backups before upgrading. Do not roll backward
+to password-only application code on the upgraded database.
 
-Passwords use scrypt (N=32768, r=8, p=1, random salt; generic authentication
-failure responses). Session tokens are 256-bit random, stored as SHA-256
-digests; session ID itself is a separate nonsecret UUID. Login rotates any
-presented existing session, logout revokes it server-side, absolute lifetime is
-8 hours and idle expiry 30 minutes (passive GET polling does not extend it).
-Authenticated money release binds the exact merchant, authorization session,
-transaction hash/revision, approved economics, expiry and single-use record.
-Server-side polling uses a merchant context but cannot approve. Older
-approvals without exact authenticated ownership must be manually reconciled.
-Local CLI fixture flows can only authorize the unregistered legacy demo domain, not a different authenticated merchant. Enrolled local-demo records cannot be read or changed from an unscoped CLI. Existing nonempty unscoped SQLite ledgers are not silently attached to a login; keep the CLI database separate and follow the explicit ownership-verified legacy JSON migration route.
+For each owner or staff member, run
+`node --import tsx scripts/merchant-admin.ts enroll-mfa` with their
+STALLPAY_PROVISION_EMAIL in a protected operator environment. It returns a
+one-time base32 TOTP seed and eight high-entropy recovery codes. Have that
+person enroll the seed in their authenticator app and securely keep the
+recovery codes separately. This is sensitive one-time output: do not save
+terminal transcripts, paste in a conversation, share in evidence, or put
+these secrets in logs. Never use a real or Mainnet-funded wallet. No SMS,
+email or external delivery is implied.
 
-To revoke all sessions, disable, enable, or reset a password, use the same
-protected environment and run
-`node --import tsx scripts/merchant-admin.ts revoke-sessions` (or `disable`,
-`enable`, `reset-password`). Reset needs the new protected
-STALLPAY_PROVISION_PASSWORD. Disable/reset revoke active sessions; enabling
-does not resurrect them.
+Set STALLPAY_MERCHANT_ID to the tenant ID, STALLPAY_PROVISION_EMAIL and
+STALLPAY_PROVISION_PASSWORD to the staff member's credentials, and
+STALLPAY_STAFF_ROLE to manager, clerk, approver or viewer. Optional
+STALLPAY_STAFF_PERMISSIONS is a comma-separated subset of the role ceiling.
+Run `node --import tsx scripts/merchant-admin.ts create-staff`, then
+enroll their MFA separately. Login emails are globally unique. The owner is
+one principal per tenant, and staff share the tenant's wallet and data
+permissions; they are not treated as separate merchants.
 
-## Secret and audit boundaries
+The operator may change a non-owner role or permission set with
+`node --import tsx scripts/merchant-admin.ts configure-staff`, using the
+same email/role/permission environment. The owner role is fixed. Each change
+revokes that principal's active sessions, and authorization is reevaluated
+at sign-in, HTTP middleware and the database transaction boundary. The
+authenticated owner's GET /api/staff lists their own staff identities and
+permissions; there is no HTTP authority-mutating endpoint. This pilot uses
+a trusted local operator for provisioning/roles; a public invitation and
+identity verification system is a future gate.
 
-Wallet seeds are stored as AES-256-GCM sealed values with unique random nonces
-and tenant+field associated data; decrypt only in that merchant's application
-context. Provider bearer tokens and interactive capability URLs in authenticated
-cashout records are also sealed with merchant+operation+field AAD. Mock SEP-10
-tokens have hashed lookup keys; old plaintext provider credentials are not
-replayed under an authenticated merchant session. Legacy CLI fixtures remain
-test-only. Back up the master key separately from encrypted database backups.
-Lost key means encrypted credentials cannot be recovered; key rotation,
-hardware-backed custody and external secret vault integrations are not yet
-implemented. Store database and backup files as sensitive: customer/order data
-and ledger metadata are not wholesale encrypted at rest.
+## Staff role ceilings
 
-SQLite-backed rate-limit counters are persistent and transactionally incremented:
-30 login attempts/IP and 8/account per 15 minutes (including unknown accounts),
-120 unauth requests/IP/minute, 240 authenticated reads and 60 writes per merchant
-per minute, with a separate 20 financial writes per merchant/minute limit.
-The app does not trust forwarded IP headers. These are conservative loopback
-limits; distributed enforcement, proxies and denial-of-service capacity tests
-must be reassessed before public use.
+Individual grants may be restricted to a subset of these permissions; a
+non-owner cannot receive a permission absent from their role. A role/permission
+change is audited and revokes sessions.
 
-The append-only audit log records merchant/session IDs, action, outcome, time
-and request ID, not passwords, seeds, bearer session tokens, customer bodies,
-provider payloads or query strings. Session and provisioning events are logged,
-and a mutation attempt must be logged before the handler starts. Sensitive financial detail reads are also audited, and excess denied requests are rate-limited to bound audit growth. Completion
-logging is best effort after the response; the durable financial operation
-record is the authorization/ledger source of truth. Audit triggers resist
-ordinary SQL updates/deletes but do not make this tamper-evident against the
-host/DB owner; off-host retention, restricted operator access and tamper-evident
-export are production gates. The code and credentials remain Testnet-only.
+| Role | Allowed permission ceiling |
+| --- | --- |
+| Owner | ledger.read, invoice.write, withdrawal.prepare, financial.approve, reconcile.run, agent.manage, testnet.sponsor, proof.export, staff.manage |
+| Manager | ledger.read, invoice.write, withdrawal.prepare, reconcile.run, agent.manage, proof.export |
+| Clerk | ledger.read, invoice.write, withdrawal.prepare, reconcile.run |
+| Approver | ledger.read, financial.approve, reconcile.run, proof.export |
+| Viewer | ledger.read |
+
+All private routes default deny until explicitly mapped to a permission.
+Preparing a withdrawal/mock form requires withdrawal.prepare. Approving a
+refund, withdrawal or agent proposal requires financial.approve. Other
+agent policy/run/reject actions require agent.manage. Reconciliation requires
+reconcile.run. Testnet demo payments and fee sponsorship require testnet.sponsor.
+Ledger/read roles see their own tenant, but the provider interactive capability
+URL is only shown to withdrawal.prepare and released unsigned envelopes only
+to fresh MFA financial.approve sessions. Cross-tenant IDs are never trusted
+from client body/headers. Permission is enforced backend regardless of UI
+visibility; the UI checks both tenant and principal headers and reloads when
+a different staff session replaces the browser cookie.
+
+Clerk/approver roles allow separation of preparation and approval; because
+the owner has both powers, this is not mandatory two-person maker/checker
+control. Define such a policy and independent signatures before handling
+real money. StallPay does not automatically sign refund/withdrawal XDR.
+
+## Login, session and transaction approval
+
+Sign in with email/password plus a six-digit TOTP (RFC-compatible HMAC-SHA1,
+30-second counters, one adjacent step of clock tolerance). A counter is
+consumed exactly once atomically at login, including across concurrent
+requests. Existing enrollment secrets are AES-GCM encrypted in the versioned
+keyring, bound to merchant and principal IDs; recovery codes are random,
+hashed and never valid as HTTP login factors. Generic login errors cover
+unknown/unenrolled/disabled principals, wrong passwords, wrong/replayed
+codes. Passwords use scrypt (N=32768,r=8,p=1 with random salt).
+
+POST /api/auth/login accepts JSON email, password, otp; no private route
+accepts any client-supplied role, principal, merchant or permission. The
+HttpOnly SameSite=Strict session token is random 256-bit and stored as its
+digest; all authenticated mutations require X-CSRF-Token. GET
+/api/auth/session returns tenant/principal/role/permissions and session
+metadata. Login rotates the presented cookie, logout revokes it, idle
+timeout is 30 minutes and hard lifetime eight hours. Passive GET polling
+does not extend idle expiry. The server's HTTP loopback cookie is not Secure
+by default; never expose this listener. Any later TLS deployment must enable
+Secure cookies and undergo separate ingress/host/proxy hardening.
+
+A financial approval additionally requires recent MFA (strictly less than
+ten minutes since TOTP login). Renew by signing in again with an unused
+TOTP. The durable single-use exact transaction authorization records
+merchantId, principalId, role, sessionId, mfaAt, approval/expiry timestamp
+and immutable transaction revision. SQLite verifies the still-active
+principal/session/current role permission and freshness within the same
+transaction as release; revoked in-flight requests also cannot commit domain
+writes. Historical owner-only approvals from earlier builds remain historical
+ledger evidence, not new MFA-authorized approvals; previously released
+envelopes lacking bound principal/MFA are not redisplayed under this policy.
+Background pollers and agent automation have scoped context but no human
+session and cannot approve.
+
+## Recovery and lifecycle
+
+The trusted operator must verify the individual's identity outside this app.
+Use `node --import tsx scripts/merchant-admin.ts enroll-mfa` with
+STALLPAY_RECOVERY_CODE in protected environment to re-enroll when a factor
+is lost. An unused code is required; recovery atomically invalidates every
+old code and factor, revokes active sessions and creates a fresh seed/code set.
+Codes cannot be replayed. No recovery-code web login or password-only
+bypass. If both factor and all codes are lost, stop and use the documented
+human account recovery/ownership procedure; do not edit DB rows or disable
+MFA to bypass identity verification.
+
+Use `node --import tsx scripts/merchant-admin.ts revoke-sessions`,
+`disable`, `enable` or `reset-password` with the principal email,
+and protected new password for reset. Disabling a staff member revokes
+their sessions, disabling the owner disables the entire merchant. Owner
+revoke-sessions revokes all merchant sessions; staff revoke affects only
+the principal. Password reset preserves MFA and revokes that principal's
+sessions. Owner enable does not re-enable previously disabled staff or
+resurrect old cookies.
+
+## Audit, credentials and limits
+
+Wallet keys and provider tokens/capability URLs are sealed with unique
+random nonces, key version and field/tenant/operation AAD. No provider
+credentials or arbitrary provider payloads appear in public records.
+Recovery codes are hashes; private session bearer tokens and password
+hashes/seeds never appear in HTTP audit payloads. HMAC-authenticated audit
+history includes durable authorization identity state and financial domains,
+including principal grants, login/session revocation, factor enrollment and
+recovery. The independent trusted checkpoint detects loading an older chain
+when compared with the retained checkpoint. Protect encryption and audit keys
+separately from database copies; malicious control of the host, database AND
+keys is outside this pilot's trust boundary. Local operator CLI is a trusted
+administrative authority, not a staff-auth bypass. Stable role/identity
+changes without authenticated audit records fail integrity verification.
+
+Persistent rate limits bound unauthenticated access, login attempts by
+IP/email, writes/reads by tenant and principal (60/240 per tenant per minute,
+40/180 per principal per minute), and 20 financial writes per merchant per
+minute. Financial MFA rejects/suspect requests also enter bounded audit
+paths. Login attempt limits protect CPU-bound password verification. No
+forwarded IP trust, external reverse-proxy rate limiting, public TLS,
+distributed identity provider or automated password-recovery email has
+been implemented. These must be reassessed for production. Testnet
+capability URLs, signing keys and ledger evidence are not real funds.

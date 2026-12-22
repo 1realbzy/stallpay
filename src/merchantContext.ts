@@ -12,6 +12,7 @@ export type MerchantContext = {
   role?: StaffRole;
   permissions?: readonly Permission[];
   mfaAt?: number;
+  requiredPermission?: Permission | "session";
   origin?: string;
   assertSessionActive?: ()=>void;
 };
@@ -28,7 +29,7 @@ export function canApproveFinancial():boolean {
 }
 export function approvalIdentity(): { merchantId: string; actor: "authenticated-merchant" | "local-cli"; sessionId?: string; principalId?:string; principalRole?:StaffRole; mfaAt?:number } {
   const active = merchantContext();
-  if (active && !canApproveFinancial()) throw new Error("Only an authenticated merchant with financial approval permission and fresh MFA can authorize a transaction.");
+  if (active && (!canApproveFinancial() || active.requiredPermission!=="financial.approve")) throw new Error("Only an authenticated merchant with financial approval permission and fresh MFA can authorize a transaction.");
   active?.assertSessionActive?.();
   return active ? { merchantId: active.id, actor: "authenticated-merchant", sessionId: active.sessionId, principalId:active.principalId, principalRole:active.role, mfaAt:active.mfaAt } :
     { merchantId: LEGACY_MERCHANT_ID, actor: "local-cli" };

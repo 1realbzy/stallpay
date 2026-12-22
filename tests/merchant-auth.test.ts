@@ -17,7 +17,7 @@ const auth=await import("../src/merchantAuth.ts");
 const {totpCode}=await import("../src/mfa.ts");
 const enrolled=new Map<string,{secret:string,next:number}>();
 function enroll(email:string){enrolled.set(email,{secret:auth.enrollPrincipalMfa({email}).secret,next:-1});}
-function otp(email:string){const m=enrolled.get(email)!;return totpCode(m.secret,Date.now()+30_000*m.next++);}
+async function otp(email:string){const remaining=30_000-Date.now()%30_000;if(remaining<5000)await new Promise(r=>setTimeout(r,remaining+100));const m=enrolled.get(email)!;return totpCode(m.secret,Date.now()+30_000*m.next++);}
 const ctx=await import("../src/merchantContext.ts");
 const financial=await import("../src/financial.ts");
 const {localDemoSecurity,safeHttpError}=await import("../src/httpSecurity.ts");
@@ -48,7 +48,7 @@ function request(route:string,method="GET",body?:unknown,cookie?:string,csrf?:st
   return fetch(base+route,{method,headers:{...(body!==undefined?{"content-type":"application/json"}:{}),...(cookie?{cookie}:{}),...(csrf?{"x-csrf-token":csrf}:{}),...(origin?{origin}:{})},body:body===undefined?undefined:JSON.stringify(body)});
 }
 async function signIn(email:string,password=pass){
-  const res=await request("/api/auth/login","POST",{email,password,otp:otp(email)});
+  const res=await request("/api/auth/login","POST",{email,password,otp:await otp(email)});
   assert.equal(res.status,200);
   const cookie=res.headers.get("set-cookie")!;
   assert.match(cookie,/HttpOnly/);assert.match(cookie,/SameSite=Strict/);assert.match(cookie,/Path=\//);
@@ -113,7 +113,7 @@ test("system poll cannot release an authenticated transaction and cross-merchant
   const terms={source,recipient:target,amount:"1",asset:"XLM",memo:"x",memoType:"text",hash:"hash",expiresAt:new Date(Date.now()+60000).toISOString(),revision:"rev"};
   const op: import("../src/financial.ts").FinancialOperation={id:"op",kind:"refund",state:"review",terms,history:[]};
   assert.throws(()=>ctx.runWithMerchant(merchants[0],()=>financial.release(op,terms,"rev")),/authenticated merchant/);
-  ctx.runWithMerchant({...merchants[0],sessionId:"session-test",principalId:merchants[0].id,role:"owner",permissions:["financial.approve"],mfaAt:Date.now()},()=>financial.release(op,terms,"rev",new Date(Date.now()-1000)));
+  ctx.runWithMerchant({...merchants[0],sessionId:"session-test",principalId:merchants[0].id,role:"owner",permissions:["financial.approve"],mfaAt:Date.now(),requiredPermission:"financial.approve"},()=>financial.release(op,terms,"rev",new Date(Date.now()-1000)));
   assert.equal(ctx.runWithMerchant(merchants[0],()=>financial.approvedLedger(op,"hash",new Date().toISOString())),true);
   assert.equal(ctx.runWithMerchant(merchants[1],()=>financial.approvedLedger(op,"hash",new Date().toISOString())),false);
   const secret=ctx.runWithMerchant(merchants[0],()=>auth.sealProviderSecret("test-bearer-value","operation","token"));
@@ -140,4 +140,65 @@ test("operator disable and password reset revoke sessions; enable does not resur
   assert.equal((await request("/api/auth/session","GET",undefined,b.cookie)).status,401);
   assert.equal((await request("/api/auth/login","POST",{email:first.email,password:pass})).status,401);
   await signIn(first.email,"different-long-test-password");
+});
+
+test("MFA mandatory, counter replay atomic across concurrent logins, recovery rotates factors, fresh approval required",async()=>{
+  const owner=await auth.provisionMerchant({email:"mfa@example.test",password:pass});
+  assert.equal((await request("/api/auth/login","POST",{email:owner.email,password:pass})).status,401);
+  const setup=auth.enrollPrincipalMfa({email:owner.email});
+  assert.equal(setup.recoveryCodes.length,8);
+  assert.throws(()=>auth.enrollPrincipalMfa({email:owner.email}),/recovery code/);
+  const current=totpCode(setup.secret);
+  const invalid=await request("/api/auth/login","POST",{email:owner.email,password:pass,otp:"invalid"});
+  assert.equal(invalid.status,401);
+  const race=await Promise.all([request("/api/auth/login","POST",{email:owner.email,password:pass,otp:current}),request("/api/auth/login","POST",{email:owner.email,password:pass,otp:current})]);
+  const accepted=race.find(r=>r.ok)!;
+  assert.equal(race.filter(r=>r.ok).length,1);
+  assert.ok(race.some(r=>r.status===401));
+  const oldCookie=accepted.headers.get("set-cookie")!.split(";")[0];
+  const oldIdentity=await accepted.json() as {csrfToken:string;principalId:string};
+  assert.equal(oldIdentity.principalId,owner.id);
+  const originalNow=Date.now;
+  // Advance the isolated process clock; idle expiry remains 30m, but
+  // financial approval requires fresh MFA within ten minutes.
+  Date.now=()=>originalNow()+11*60_000;
+  try{
+    assert.equal((await request("/api/auth/session","GET",undefined,oldCookie)).status,200);
+    assert.equal((await request("/api/cashouts/example/approve","POST",{},oldCookie,oldIdentity.csrfToken)).status,403);
+  }finally{Date.now=originalNow;}
+  const recovered=auth.enrollPrincipalMfa({email:owner.email,recoveryCode:setup.recoveryCodes[0]});
+  assert.notEqual(recovered.secret,setup.secret);
+  assert.throws(()=>auth.enrollPrincipalMfa({email:owner.email,recoveryCode:setup.recoveryCodes[0]}),/recovery code/);
+  assert.equal((await request("/api/auth/session","GET",undefined,oldCookie)).status,401);
+  const fresh=await request("/api/auth/login","POST",{email:owner.email,password:pass,otp:totpCode(recovered.secret)});
+  assert.equal(fresh.status,200);
+  const db=new DatabaseSync(path.join(dir,"stallpay.sqlite"));
+  try{
+    const row=db.prepare("SELECT totp_secret FROM merchant_principals WHERE id=?").get(owner.id);
+    assert.ok(typeof row?.totp_secret==="string"&&!row.totp_secret.includes(recovered.secret));
+    assert.ok(!JSON.stringify(db.prepare("SELECT digest FROM merchant_recovery_codes WHERE principal_id=?").all(owner.id)).includes(recovered.recoveryCodes[0]));
+  }finally{db.close();}
+});
+
+test("staff role ceilings prevent granting owner or approval rights to a clerk and permit least-privileged subsets",async()=>{
+  const owner=await auth.provisionMerchant({email:"roles@example.test",password:pass});
+  await assert.rejects(auth.provisionStaff({email:"bad-role@example.test",password:pass,merchantId:owner.id,role:"clerk",permissions:["financial.approve"]}),/role ceiling/);
+  const limited=await auth.provisionStaff({email:"limited-role@example.test",password:pass,merchantId:owner.id,role:"approver",permissions:["ledger.read"]});
+  enroll(limited.email);
+  const session=await signIn(limited.email);
+  assert.equal((await request("/api/cashouts/example/approve","POST",{},session.cookie,session.session.csrfToken)).status,403);
+  auth.configureStaff({email:limited.email,role:"approver"});
+  assert.equal((await request("/api/auth/session","GET",undefined,session.cookie)).status,401);
+  const allowed=await signIn(limited.email);
+  assert.equal((await request("/api/cashouts/example/approve","POST",{},allowed.cookie,allowed.session.csrfToken)).status,200);
+  const database=await import("../src/database.ts"),raw=new DatabaseSync(path.join(dir,"stallpay.sqlite"));
+  const token=allowed.cookie.split("=")[1],tokenHash=createHash("sha256").update(token).digest("hex");
+  const row=raw.prepare("SELECT id,mfa_at FROM merchant_sessions WHERE token_hash=?").get(tokenHash) as {id:string,mfa_at:number};
+  raw.close();
+  const tenant=auth.listMerchantContexts().find(m=>m.id===owner.id)!;
+  const scoped={...tenant,sessionId:row.id,principalId:limited.id,role:"approver" as const,permissions:["ledger.read","financial.approve","reconcile.run","proof.export"] as const,mfaAt:row.mfa_at,requiredPermission:"financial.approve" as const};
+  const snapshot=ctx.runWithMerchant(scoped,()=>database.readDomain("store"));
+  auth.configureStaff({email:limited.email,role:"viewer"});
+  assert.throws(()=>ctx.runWithMerchant(scoped,()=>database.writeDomain("store",snapshot.version,snapshot.metadata,snapshot.entries)),/expired or revoked/);
+  assert.throws(()=>auth.configureStaff({email:owner.email,role:"viewer"}),/non-owner/);
 });
