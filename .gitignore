@@ -14,3 +14,6 @@ data/
 *.db
 *.db-wal
 *.db-shm
+
+# Local encryption keyrings must remain outside source control.
+stallpay-keyring*.json

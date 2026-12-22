@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, writeFileSync, unlinkSync, mkdirSync } from "node:fs";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { Keypair } from "@stellar/stellar-sdk";
 
@@ -11,6 +12,7 @@ type Keyring = { active: string; keys: Map<string, Buffer> };
 type KeyState = { active_version: string; verifier: string };
 function decodeKey(raw: unknown): Buffer {
   if (typeof raw !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(raw)) throw new Error("Invalid keyring configuration; use a random 32-byte base64 key.");
+  if(raw===process.env.STALLPAY_AUDIT_KEY)throw new Error("Encryption and audit key material must be distinct.");
   const decoded = Buffer.from(raw, "base64");
   if (decoded.length !== 32 || decoded.toString("base64") !== raw) throw new Error("Invalid keyring configuration.");
   return decoded;
@@ -114,8 +116,11 @@ function verifyWalletRows(conn:DatabaseSync,ring:Keyring):void {
   if(!tableExists(conn,"merchant_accounts"))return;
   const rows=conn.prepare("SELECT id,merchant_key,buyer_key,anchor_key,merchant_public,buyer_public,anchor_public FROM merchant_accounts").all() as Record<string,string>[];
   for(const row of rows)for(const slot of ["merchant","buyer","anchor"]){
+    if(ciphertextVersion(row[slot+"_key"])!==ring.active)throw new Error("Wallet encryption version does not match active key.");
     const raw=decryptWithRing(row[slot+"_key"],row.id,slot,ring);
-    if(Keypair.fromSecret(raw).publicKey()!==row[slot+"_public"])throw new Error("Wallet key integrity verification failed.");
+    let actual: string;
+    try { actual=Keypair.fromSecret(raw).publicKey(); } catch { throw new Error("Wallet key integrity verification failed."); }
+    if(actual!==row[slot+"_public"])throw new Error("Wallet key integrity verification failed.");
   }
 }
 // Called after the merchant auth schema is created. Existing v1 data must
@@ -129,7 +134,7 @@ export function initializeKeyring(conn:DatabaseSync):void {
       verifier TEXT NOT NULL, updated_at INTEGER NOT NULL
     ) STRICT`);
     const row=state(conn);
-    if(row) assertCurrentKeyVersion(conn);
+    if(row) { assertCurrentKeyVersion(conn); verifyWalletRows(conn,ring); }
     else {
       if(tableExists(conn,"merchant_accounts")&&conn.prepare("SELECT 1 FROM merchant_accounts LIMIT 1").get() && ring.active!==LEGACY)
         throw new Error("Existing unversioned database must first be initialized with its legacy key.");
@@ -162,4 +167,28 @@ export function keyRotationContext(conn:DatabaseSync,to:string) {
       if(result.changes!==1)throw new Error("Key version changed concurrently.");
     }
   };
+}
+
+// Prepare a new, separate owner-only keyring that retains all existing
+// versions. No seed/key bytes are sent to stdout or the database.
+export function prepareKeyringFile(destination:string,to:string):void {
+  const ring=currentRing();
+  if(!versionPattern.test(to)||ring.keys.has(to)||ring.keys.size>=32)throw new Error("Choose a new distinct key version.");
+  const target=path.resolve(destination);
+  mkdirSync(path.dirname(target),{recursive:true,mode:0o700});
+  ring.keys.set(to,randomBytes(32));
+  const fd=openSync(target,"wx",0o600);
+  let success=false;
+  try {
+    writeFileSync(fd,JSON.stringify({format:1,keys:Object.fromEntries([...ring.keys].map(([v,k])=>[v,k.toString("base64")]))},null,2)+"\n");
+    fsyncSync(fd);
+    success=true;
+  } finally {closeSync(fd);if(!success)unlinkSync(target);}
+  if(process.platform!=="win32"){
+    const dir=openSync(path.dirname(target),"r");try{fsyncSync(dir);}finally{closeSync(dir);}
+  }
+}
+export function verifyActiveWallets(conn:DatabaseSync):void {
+  assertCurrentKeyVersion(conn);
+  verifyWalletRows(conn,currentRing());
 }
