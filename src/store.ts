@@ -1,11 +1,12 @@
-import { mkdir, readFile, rename, open, rmdir } from "node:fs/promises";
+import { mkdir, rename, open, rmdir } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
+import { currentMerchantId } from "./merchantContext.ts";
+import { databaseDir, readDomain, writeDomain, serializeDomain, type DomainSnapshot } from "./database.ts";
 import { defaultPolicy, normalizePolicy } from "./agentPolicy.ts";
 import type { IncomingPayment, Invoice, StoreData } from "./types.ts";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const dataDir = process.env.STALLPAY_DATA_DIR ? path.resolve(process.env.STALLPAY_DATA_DIR) : path.join(root, "data");
+export const dataDir = databaseDir;
 export const storePath = path.join(dataDir, "store.json");
 
 export function emptyStore(): StoreData {
@@ -19,31 +20,26 @@ export function emptyStore(): StoreData {
   };
 }
 
+const collections = ["invoices","payments","proposals","decisions","cashouts","financialOperations","observedPayouts"] as const;
+export function encodeStore(store:StoreData) {
+  const entries = collections.flatMap(kind=>(store[kind] ?? []).map(value=>({kind,id:value.id,value})));
+  return {metadata:{cursor:store.cursor,policy:store.policy,...(store.agentLastRunAt ? {agentLastRunAt:store.agentLastRunAt}:{})},entries};
+}
+function decodeStore(snapshot:DomainSnapshot):StoreData {
+  if (!snapshot.version) return emptyStore();
+  const data = {...snapshot.metadata,...Object.fromEntries(collections.map(kind=>[kind,snapshot.entries.filter(row=>row.kind===kind).map(row=>row.value)]))} as StoreData;
+  return {...data,cursor:data.cursor ?? "",policy:normalizePolicy(data.policy)};
+}
+function loadStoreSnapshot(merchant:string) {
+  const snapshot=readDomain("store",merchant);
+  if (!snapshot.version && merchant==="local-demo" && existsSync(storePath)) throw new Error("Legacy JSON store detected; run the explicit database migration before starting.");
+  return snapshot;
+}
 export async function loadStore(): Promise<StoreData> {
-  try {
-    const raw = await readFile(storePath, "utf8");
-    const parsed = JSON.parse(raw) as StoreData;
-    return {
-      invoices: parsed.invoices ?? [],
-      payments: parsed.payments ?? [],
-      cursor: parsed.cursor ?? "",
-      policy: normalizePolicy(parsed.policy),
-      proposals: parsed.proposals ?? [],
-      decisions: parsed.decisions ?? [],
-      agentLastRunAt: parsed.agentLastRunAt,
-      cashouts: parsed.cashouts ?? [],
-      financialOperations: parsed.financialOperations ?? [],
-      observedPayouts: parsed.observedPayouts ?? [],
-    };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyStore();
-    throw error;
-  }
+  return decodeStore(loadStoreSnapshot(currentMerchantId()));
 }
 
-// Durable single-host file store. Exclusive lock directories serialize all
-// cooperating server/CLI processes. A crash leaves a stale lock, intentionally
-// failing closed until an operator establishes the owner is gone.
+// Legacy explicit-path fixtures only. Runtime storage uses SQLite transactions.
 export async function withFileLock<T>(file: string, task: () => Promise<T>): Promise<T> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const lock = file + ".lock";
@@ -72,7 +68,8 @@ export async function atomicWriteJson(target: string, value: unknown): Promise<v
   }
 }
 export async function saveStore(store: StoreData): Promise<void> {
-  await atomicWriteJson(storePath, store);
+  const merchant=currentMerchantId();
+  await serializeDomain("store",async()=>{const current=loadStoreSnapshot(merchant);const encoded=encodeStore(store);writeDomain("store",current.version,encoded.metadata,encoded.entries,merchant);},merchant);
 }
 
 // Runs async tasks one at a time, in call order. A failed task does not block the next.
@@ -85,18 +82,23 @@ export function createLock() {
   };
 }
 
-const storeLock = createLock();
-
-// Serialised: some mutations await Horizon, and the server's poll loop runs
-// alongside API requests, so two overlapping read-modify-writes could
-// otherwise drop each other's changes (for example a just-created invoice).
+// Mutations can await read-only Horizon calls, so avoid holding a database
+// writer lock over network I/O. Serialize a tenant locally, then CAS the
+// snapshot revision in one short BEGIN IMMEDIATE transaction. A competing
+// process cannot overwrite newer data; conflicts fail closed, never replay.
 export function updateStore(mutate: (store: StoreData) => void | Promise<void>): Promise<StoreData> {
-  return storeLock(() => withFileLock(storePath, async () => {
-    const store = await loadStore();
+  const merchant=currentMerchantId();
+  return serializeDomain("store",async()=>{
+    const snapshot=loadStoreSnapshot(merchant);
+    const store=decodeStore(snapshot);
+    const prior=JSON.stringify(store);
     await mutate(store);
-    await saveStore(store);
+    if(JSON.stringify(store)!==prior){
+      const encoded=encodeStore(store);
+      writeDomain("store",snapshot.version,encoded.metadata,encoded.entries,merchant);
+    }
     return store;
-  }));
+  },merchant);
 }
 
 export function getInvoice(store: StoreData, idOrMemo: string): Invoice | undefined {

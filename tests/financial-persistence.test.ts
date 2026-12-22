@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import { Keypair } from "@stellar/stellar-sdk";
-import type { StoreData } from "../src/types.ts";
-import type { MockAnchorState } from "../src/mockAnchor.ts";
+import { DatabaseSync } from "node:sqlite";
 
 const exec = promisify(execFile);
 const cwd = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -44,12 +43,14 @@ test("same withdrawal intent remains unique across independent server/CLI proces
     // Both original processes have exited. A third fresh process must return
     // the same persisted operation, not create another provider withdrawal.
     assert.deepEqual(await run(), accepted);
-    const store = JSON.parse(await readFile(path.join(dir, "store.json"), "utf8")) as StoreData;
-    const mock = JSON.parse(await readFile(path.join(dir, "mock-anchor.json"), "utf8")) as MockAnchorState;
-    assert.equal(store.financialOperations?.length, 1);
-    assert.equal(store.cashouts?.length, 1);
-    assert.equal(mock.transactions.length, 1);
-    assert.equal(mock.transactions[0].id, accepted.anchorTxId);
+    const db = new DatabaseSync(path.join(dir,"stallpay.sqlite"),{readOnly:true});
+    try {
+      const records=(domain:string,kind:string)=>db.prepare("SELECT record_id FROM merchant_records WHERE merchant_id='local-demo' AND domain=? AND kind=?").all(domain,kind);
+      assert.equal(records("store","financialOperations").length,1);
+      assert.equal(records("store","cashouts").length,1);
+      assert.equal(records("mock","transactions").length,1);
+      assert.equal(records("mock","transactions")[0].record_id,accepted.anchorTxId);
+    } finally {db.close();}
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

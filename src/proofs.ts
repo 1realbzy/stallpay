@@ -1,5 +1,8 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { existsSync } from "node:fs";
+import { currentMerchantId } from "./merchantContext.ts";
+import { readDomain, writeDomain, serializeDomain, type DomainSnapshot } from "./database.ts";
 import { assetLabel } from "./assets.ts";
 import type { MatchInput } from "./matcher.ts";
 import { explorerTxUrl } from "./stellar.ts";
@@ -165,16 +168,42 @@ export function proofFromTransaction(input: {
   };
 }
 
+export function encodeProofs(proofs:ProofRecord[]) {
+  return {metadata:{network:"testnet"},entries:proofs.map(value=>({kind:"proofs",id:value.id,value}))};
+}
+function proofSnapshot(merchant:string) {
+  const snapshot=readDomain("proofs",merchant);
+  if (!snapshot.version && merchant==="local-demo" && existsSync(proofsPath)) throw new Error("Legacy JSON proof log detected; run the explicit database migration.");
+  return snapshot;
+}
+function decodeProofs(snapshot:DomainSnapshot):ProofRecord[] {
+  return snapshot.entries.map(entry=>entry.value as ProofRecord);
+}
+async function updateProofs<T>(file:string,mutate:(proofs:ProofRecord[])=>Promise<{proofs:ProofRecord[];result:T;changed:boolean}>):Promise<T> {
+  if(file!==proofsPath) {
+    return withFileLock(file,async()=>{
+      const updated=await mutate(await loadProofs(file));
+      if(updated.changed)await saveProofs(updated.proofs,file);
+      return updated.result;
+    });
+  }
+  const merchant=currentMerchantId();
+  return serializeDomain("proofs",async()=>{
+    const snapshot=proofSnapshot(merchant);
+    const updated=await mutate(decodeProofs(snapshot));
+    if(updated.changed){const encoded=encodeProofs(updated.proofs);writeDomain("proofs",snapshot.version,encoded.metadata,encoded.entries,merchant);}
+    return updated.result;
+  },merchant);
+}
 export async function recordTransactionProof(proof: ProofRecord, file = proofsPath): Promise<void> {
-  await withFileLock(file, async () => {
-    const proofs = await loadProofs(file);
-    if (proofs.some((item) => item.id === proof.id)) return;
-    proofs.push(proof);
-    await saveProofs(proofs, file);
+  await updateProofs(file,async proofs=>{
+    if(proofs.some(item=>item.id===proof.id))return {proofs,result:undefined,changed:false};
+    proofs.push(proof);return {proofs,result:undefined,changed:true};
   });
 }
 
 export async function loadProofs(file = proofsPath): Promise<ProofRecord[]> {
+  if(file===proofsPath)return decodeProofs(proofSnapshot(currentMerchantId()));
   try {
     const parsed = JSON.parse(await readFile(file, "utf8")) as { proofs?: ProofRecord[] };
     return parsed.proofs ?? [];
@@ -185,18 +214,19 @@ export async function loadProofs(file = proofsPath): Promise<ProofRecord[]> {
 }
 
 export async function saveProofs(proofs: ProofRecord[], file = proofsPath): Promise<void> {
-  await atomicWriteJson(file, { network: "testnet", proofs });
+  if(file===proofsPath){
+    const merchant=currentMerchantId();
+    await serializeDomain("proofs",async()=>{const snapshot=proofSnapshot(merchant);const encoded=encodeProofs(proofs);writeDomain("proofs",snapshot.version,encoded.metadata,encoded.entries,merchant);},merchant);
+  }else await atomicWriteJson(file, { network: "testnet", proofs });
 }
 
 export async function recordProofs(
   input: { payments?: IncomingPayment[]; payouts?: MatchInput[]; invoices: Invoice[]; proposals?: AgentProposal[] },
   file = proofsPath,
 ): Promise<{ added: number; updated: number; total: number }> {
-  return withFileLock(file, async () => {
-    const existing = await loadProofs(file);
-    const merged = mergeProofs(existing, input);
-    if (merged.added > 0 || merged.updated > 0) await saveProofs(merged.proofs, file);
-    return { added: merged.added, updated: merged.updated, total: merged.proofs.length };
+  return updateProofs(file,async existing=>{
+    const merged=mergeProofs(existing,input);
+    return {proofs:merged.proofs,result:{added:merged.added,updated:merged.updated,total:merged.proofs.length},changed:merged.added>0 || merged.updated>0};
   });
 }
 
@@ -207,28 +237,18 @@ export async function fillMissingLedgers(
   file = proofsPath,
   limit = 20,
 ): Promise<number> {
-  return withFileLock(file, async () => {
-  const proofs = await loadProofs(file);
-  const missing = proofs.filter((proof) => proof.ledger == null).slice(0, limit);
-  if (missing.length === 0) return 0;
-  const cache = new Map<string, number | null>();
-  let filled = 0;
-  for (const proof of missing) {
-    if (!cache.has(proof.txHash)) {
-      try {
-        cache.set(proof.txHash, await lookup(proof.txHash));
-      } catch {
-        cache.set(proof.txHash, null);
+  return updateProofs(file,async proofs=>{
+    const missing = proofs.filter((proof) => proof.ledger == null).slice(0, limit);
+    const cache = new Map<string, number | null>();
+    let filled=0;
+    for (const proof of missing) {
+      if (!cache.has(proof.txHash)) {
+        try { cache.set(proof.txHash, await lookup(proof.txHash)); }
+        catch { cache.set(proof.txHash, null); }
       }
+      const ledger=cache.get(proof.txHash) ?? null;
+      if(ledger!=null){proof.ledger=ledger;proof.updatedAt=new Date().toISOString();filled++;}
     }
-    const ledger = cache.get(proof.txHash) ?? null;
-    if (ledger != null) {
-      proof.ledger = ledger;
-      proof.updatedAt = new Date().toISOString();
-      filled += 1;
-    }
-  }
-  if (filled > 0) await saveProofs(proofs, file);
-  return filled;
+    return {proofs,result:filled,changed:filled>0};
   });
 }

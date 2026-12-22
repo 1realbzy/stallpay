@@ -20,11 +20,12 @@
     "demo:cashout": "tsx scripts/demo-cashout.ts",
     "trustline": "tsx scripts/trustline.ts",
     "proofs": "tsx scripts/proofs.ts",
+    "db": "node --import tsx scripts/database.ts",
     "test": "node --import tsx --test tests/*.test.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "16.4.1",

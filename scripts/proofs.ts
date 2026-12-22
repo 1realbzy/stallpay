@@ -1,8 +1,9 @@
-import { loadProofs, proofsPath } from "../src/proofs.ts";
+import { loadProofs } from "../src/proofs.ts";
+import { databasePath } from "../src/database.ts";
 
 // Prints the payment proof log kept in data/proofs.json.
 const proofs = await loadProofs();
-console.log(`${proofs.length} proof record(s) in ${proofsPath}`);
+console.log(`${proofs.length} proof record(s) in ${databasePath}`);
 for (const proof of proofs) {
   console.log(
     [

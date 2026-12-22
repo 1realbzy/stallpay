@@ -1,6 +1,9 @@
 import { merchantContext } from "./merchantContext.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { currentMerchantId } from "./merchantContext.ts";
+import { readDomain, writeDomain, serializeDomain, type DomainSnapshot } from "./database.ts";
 import path from "node:path";
 import { Horizon, Keypair, Networks, WebAuth } from "@stellar/stellar-sdk";
 import { assetKey, USDC_TESTNET_ISSUER } from "./assets.ts";
@@ -9,7 +12,7 @@ import { config } from "./config.ts";
 import type { AnchorEndpoints, FetchLike, Sep24Status, Sep24Transaction } from "./sep24.ts";
 import { approvedLedger } from "./financial.ts";
 import { isStellarAmount } from "./sep24.ts";
-import { atomicWriteJson, createLock, dataDir, loadStore, withFileLock } from "./store.ts";
+import { atomicWriteJson, dataDir, loadStore } from "./store.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MOCK ANCHOR. This is not a real anchor and moves no real money.
@@ -185,7 +188,24 @@ export function publicTx(tx: MockAnchorTx): Sep24Transaction & { mock: true; mom
 
 // ── Persistence ─────────────────────────────────────────────────────────────
 
+export function encodeMockAnchor(state:MockAnchorState) {
+  return {metadata:{cursor:state.cursor,mock:true},entries:[
+    ...state.transactions.map(value=>({kind:"transactions",id:value.id,value})),
+    ...Object.entries(state.tokens).map(([id,value])=>({kind:"tokens",id,value})),
+  ]};
+}
+function mockSnapshot(merchant:string) {
+  const snapshot=readDomain("mock",merchant);
+  if(!snapshot.version && merchant==="local-demo" && existsSync(mockAnchorPath))throw new Error("Legacy MOCK JSON detected; run the explicit database migration.");
+  return snapshot;
+}
+function decodeMock(snapshot:DomainSnapshot):MockAnchorState {
+  return {transactions:snapshot.entries.filter(e=>e.kind==="transactions").map(e=>e.value as MockAnchorTx),
+    tokens:Object.fromEntries(snapshot.entries.filter(e=>e.kind==="tokens").map(e=>[e.id,e.value])) as MockAnchorState["tokens"],
+    cursor:typeof snapshot.metadata.cursor==="string"?snapshot.metadata.cursor:""};
+}
 export async function loadMockAnchor(file = mockAnchorPath): Promise<MockAnchorState> {
+  if(file===mockAnchorPath)return decodeMock(mockSnapshot(currentMerchantId()));
   try {
     const parsed = JSON.parse(await readFile(file, "utf8")) as Partial<MockAnchorState>;
     return { transactions: parsed.transactions ?? [], tokens: parsed.tokens ?? {}, cursor: parsed.cursor ?? "" };
@@ -194,19 +214,25 @@ export async function loadMockAnchor(file = mockAnchorPath): Promise<MockAnchorS
     throw error;
   }
 }
-
 export async function saveMockAnchor(state: MockAnchorState, file = mockAnchorPath): Promise<void> {
-  await atomicWriteJson(file, { mock: true, note: "MOCK anchor state. Not a real anchor.", ...state });
+  if(file===mockAnchorPath){
+    const merchant=currentMerchantId();
+    await serializeDomain("mock",async()=>{const snapshot=mockSnapshot(merchant);const encoded=encodeMockAnchor(state);writeDomain("mock",snapshot.version,encoded.metadata,encoded.entries,merchant);},merchant);
+  }else await atomicWriteJson(file, { mock: true, note: "MOCK anchor state. Not a real anchor.", ...state });
 }
-
-const mockLock = createLock();
 async function withState<T>(fn: (state: MockAnchorState) => T | Promise<T>): Promise<T> {
-  return mockLock(() => withFileLock(mockAnchorPath, async () => {
-    const state = await loadMockAnchor();
-    const result = await fn(state);
-    await saveMockAnchor(state);
+  const merchant=currentMerchantId();
+  return serializeDomain("mock",async()=>{
+    const snapshot=mockSnapshot(merchant);
+    const state=decodeMock(snapshot);
+    const prior=JSON.stringify(state);
+    const result=await fn(state);
+    if(JSON.stringify(state)!==prior){
+      const encoded=encodeMockAnchor(state);
+      writeDomain("mock",snapshot.version,encoded.metadata,encoded.entries,merchant);
+    }
     return result;
-  }));
+  },merchant);
 }
 
 // ── HTTP-shaped handlers ────────────────────────────────────────────────────
