@@ -28,7 +28,7 @@ import type { CashoutRecord, ProofRecord } from "./types.ts";
 // public test anchor (testanchor.stellar.org): real SEP-10/SEP-24, test money.
 // StallPay authenticates with SEP-10 (signing a challenge, not a payment) and
 // prepares the payment to the anchor unsigned; the seller signs it.
-export function proofFromCashoutStatus(record: CashoutRecord, t: Sep24Transaction, at: string): ProofRecord {
+export function proofFromCashoutStatus(record: CashoutRecord, t: Omit<Sep24Transaction, "status"> & { status: Sep24Transaction["status"] | "unknown_settlement" }, at: string): ProofRecord {
   const hash = t.stellar_transaction_id ?? "";
   const label = record.mock ? "MOCK anchor" : record.anchor;
   const parts = [
@@ -189,10 +189,28 @@ export async function refreshCashout(id: string, deps: {
   const op = financialOps(store).find((o) => o.id === record.operationId);
   if (verifiedCompletion(record, op)) return record;
   const provider = record.mock ? "mock" : record.anchor === "testanchor.stellar.org" ? "testanchor" : "seevcash";
-  const { endpoints, fetchImpl } = await (deps.provider ?? anchorFor)(provider);
-  const t = await getSep24Transaction(endpoints, record.token, record.anchorTxId, fetchImpl);
   const date = (deps.now ?? (() => new Date()))();
   const now = date.toISOString();
+  let t: Sep24Transaction;
+  try {
+    const { endpoints, fetchImpl } = await (deps.provider ?? anchorFor)(provider);
+    t = await getSep24Transaction(endpoints, record.token, record.anchorTxId, fetchImpl);
+  } catch {
+    // A timeout or malformed response cannot tell us whether the provider
+    // received a payment. Persist uncertainty instead of suggesting resend.
+    const reason = "Provider status unavailable; reconcile before retrying.";
+    const next = await updateStore((s) => {
+      const r = s.cashouts?.find((item) => item.id === id);
+      if (!r || JSON.stringify(r) !== JSON.stringify(record)) return;
+      const current = financialOps(s).find((o) => o.id === r.operationId);
+      if (current) transition(current, "unknown", reason, date);
+      if (r.status !== "unknown_settlement") r.history.push({ status: "unknown_settlement", at: now, note: reason });
+      r.status = "unknown_settlement";
+      r.memoCheck = { ok: false, checkedAt: now, problems: [reason] };
+      r.updatedAt = now;
+    });
+    return next.cashouts!.find((item) => item.id === id)!;
+  }
   let paymentPlan = record.paymentPlan ?? null;
   let quote = record.approvedQuote;
   let problems: string[] = [];
@@ -231,7 +249,7 @@ export async function refreshCashout(id: string, deps: {
     // Only the in-process simulator provides independent settlement evidence.
     // External provider status/reference is an assertion, not proof of payout.
     if (record.mock) {
-      const evidence = (await (deps.mockEvidence ?? loadMockAnchor)()).transactions.find((x) => x.id === record.anchorTxId);
+      const evidence = (await (deps.mockEvidence ?? loadMockAnchor)().catch(() => null))?.transactions.find((x) => x.id === record.anchorTxId);
       payoutVerified = !!evidence && evidence.account === record.account && evidence.status === "completed" &&
         evidence.stellar_transaction_id === hash && evidence.external_transaction_id === t.external_transaction_id &&
         digest(quoteSnapshot(publicMockEvidence(evidence))) === digest(quote);
@@ -241,7 +259,7 @@ export async function refreshCashout(id: string, deps: {
   let status: string = t.status;
   if (problems.length || (!ledgerVerified && (hash || ["pending_anchor", "pending_external", "completed", "refunded"].includes(t.status))) ||
       (t.status === "completed" && !payoutVerified) || t.status === "refunded") status = "unknown_settlement";
-  if (op?.authorization && !ledgerVerified && TERMINAL_STATUSES.includes(t.status)) status = "unknown_settlement";
+  if (op?.authorization && !ledgerVerified && (TERMINAL_STATUSES.includes(t.status) || op.state === "unknown")) status = "unknown_settlement";
   if ((op?.state === "funded" || op?.ledgerHash) &&
       (!ledgerVerified || ["incomplete", "pending_user_transfer_start"].includes(t.status))) {
     status = "unknown_settlement";
@@ -291,7 +309,7 @@ export async function refreshCashout(id: string, deps: {
       amount_in: updated.paymentPlan?.amount ?? updated.amountRequested,
       withdraw_anchor_account: updated.paymentPlan?.destination ?? null,
       withdraw_memo: updated.paymentPlan?.memo ?? null,
-      status: status === "unknown_settlement" ? "pending_anchor" : t.status,
+      status: status === "unknown_settlement" ? "unknown_settlement" : t.status,
       external_transaction_id: payoutVerified ? t.external_transaction_id : null,
       stellar_transaction_id: ledgerVerified ? hash : null,
     }, now));

@@ -92,6 +92,13 @@ it("full local mock lifecycle gates XDR on exact revision, refuses tampering and
     assert.equal(publicCashout(spoof, (await loadStore()).financialOperations).transaction?.external_transaction_id, undefined);
   }
 
+  const outage = await refreshCashout(record.id, { provider: async () => { throw new Error("simulated provider outage"); } });
+  assert.equal(outage.status, "unknown_settlement");
+  assert.equal(publicCashout(outage, (await loadStore()).financialOperations).paymentPlan?.xdr, null);
+  const stalePending = await refreshCashout(record.id, { sequence });
+  assert.equal(stalePending.status, "unknown_settlement");
+  assert.equal(publicCashout(stalePending, (await loadStore()).financialOperations).paymentPlan?.xdr, null);
+
   // Independently simulate the ledger receipt and deterministic local payout.
   const mock = await loadMockAnchor();
   assert.equal(receivePayment(mock, { hash: terms.hash, memo: terms.memo, asset: assetKey("USDC"), amount: terms.amount, from: Keypair.random().publicKey() }), null);

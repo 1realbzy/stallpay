@@ -67,6 +67,8 @@ export type AnchorEndpoints = {
   homeDomain: string;
 };
 
+const KNOWN_STATUSES: readonly Sep24Status[] = ["incomplete", "pending_user_transfer_start", "pending_user_transfer_complete", "pending_external",
+  "pending_anchor", "pending_stellar", "pending_trust", "pending_user", "completed", "refunded", "expired", "no_market", "too_small", "too_large", "error"];
 export const TERMINAL_STATUSES: Sep24Status[] = ["completed", "refunded", "expired", "error", "no_market", "too_small", "too_large"];
 
 // Reads WEB_AUTH_ENDPOINT, TRANSFER_SERVER_SEP0024 and SIGNING_KEY from stellar.toml.
@@ -156,7 +158,7 @@ export async function getSep24Transaction(
     headers: { authorization: `Bearer ${token}` },
   });
   const json = (await response.json()) as { transaction?: Sep24Transaction; error?: string };
-  if (!response.ok || json.transaction?.id !== id || json.transaction.kind !== "withdrawal") {
+  if (!response.ok || json.transaction?.id !== id || json.transaction.kind !== "withdrawal" || !KNOWN_STATUSES.includes(json.transaction.status)) {
     throw new Error(`SEP-24 withdrawal response invalid (HTTP ${response.status}).`);
   }
   return json.transaction;
