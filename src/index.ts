@@ -1,4 +1,5 @@
 import express from "express";
+import { localDemoSecurity, localNotFound, safeHttpError } from "./httpSecurity.ts";
 import path from "node:path";
 import { config, requireSecrets } from "./config.ts";
 import {
@@ -27,6 +28,8 @@ import { explorerTxUrl, submitFeeBumpedPayment } from "./stellar.ts";
 requireSecrets();
 
 const app = express();
+app.disable("x-powered-by");
+app.use(localDemoSecurity(config.port));
 app.use(express.json({ limit: "32kb" }));
 app.use(express.static(path.join(ROOT_DIR, "public")));
 
@@ -65,7 +68,9 @@ app.all("/mock-anchor/*splat", async (req, res) => {
   const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v ?? "")]));
   const result = await handleMockAnchor(req.method, url, headers, (req.body ?? {}) as Record<string, unknown>);
   res.setHeader("X-StallPay-Mock", "true");
-  if (result.html) res.status(result.status).type("html").send(result.html);
+  if (result.html) res.status(result.status).type("html").send(
+    result.html.replaceAll("<style>", `<style nonce="${res.locals.cspNonce}">`).replaceAll("<script>", `<script nonce="${res.locals.cspNonce}">`)
+  );
   else res.status(result.status).json(result.body);
 });
 
@@ -248,6 +253,9 @@ app.post("/api/demo-pay", async (req, res) => {
   }
 });
 
+app.use(localNotFound);
+app.use(safeHttpError);
+
 const server = app.listen(config.port, "127.0.0.1", () => {
   console.log(`StallPay running on http://localhost:${config.port} (Stellar Testnet)`);
 });
@@ -275,6 +283,7 @@ process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
 function messageOf(error: unknown): string {
+  if (error instanceof Error && error.message.includes("XDR Read Error")) return "Invalid transaction envelope.";
   return error instanceof Error ? error.message : "Unexpected error";
 }
 
