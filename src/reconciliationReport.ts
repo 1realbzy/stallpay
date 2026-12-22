@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { assetKey } from "./assets.ts";
 import { verifyAuditIntegrity, signReconciliationReport, verifyReconciliationReportSignature } from "./auditIntegrity.ts";
 
 type Obj=Record<string,unknown>;
@@ -135,15 +136,26 @@ function generateInside(db:DatabaseSync,generatedAt:number):ReconciliationReport
       if(!incoming||!refunds||expected===null||paid===null||refunded===null||refunded>paid){
         issue("invoice",id,"invalid-invoice-accounting-fields","blocking");continue;
       }
-      let incomingTotal=0n,refundTotal=0n,linksValid=true;
-      for(const pId of incoming){const p=tenantPayments.get(pId);const a=amount(p?.amount);if(!p||p.invoiceId!==id||a===null){linksValid=false;continue;}incomingTotal+=a;}
-      for(const pId of refunds){const p=payouts.get(pId);const a=amount(p?.amount);if(!p||a===null){linksValid=false;continue;}refundTotal+=a;}
+      const invoiceAsset=invoice.asset===undefined||invoice.asset==="XLM"?"XLM":invoice.asset==="USDC"?"USDC":null;
+      const expectedAsset=invoiceAsset?assetKey(invoiceAsset):null;
+      let incomingTotal=0n,refundTotal=0n,linksValid=!!expectedAsset;
+      for(const pId of incoming){const p=tenantPayments.get(pId);const a=amount(p?.amount);if(!p||p.invoiceId!==id||a===null||p.asset!==expectedAsset){linksValid=false;continue;}incomingTotal+=a;}
+      for(const pId of refunds){const p=payouts.get(pId);const a=amount(p?.amount);if(!p||a===null||p.asset!==expectedAsset){linksValid=false;continue;}refundTotal+=a;}
       const net=paid-refunded;
       const status=net===0n?"unpaid":net<expected?"underpaid":net===expected?"paid":"overpaid";
       if(!linksValid||incomingTotal!==paid||refundTotal!==refunded||invoice.status!==status)
         issue("invoice",id,"invoice-ledger-totals-inconsistent","blocking");
     }
-    for(const [id,p] of proofs)checkIdentity("proof",id,p);
+    for(const [id,p] of proofs){
+      checkIdentity("proof",id,p);
+      if(p.kind==="cashout"&&p.status==="completed"){
+        const linked=[...cashouts.values()].find(c=>c.anchorTxId===p.anchorTxId);
+        const op=ops.get(text(linked?.operationId));
+        if(!op||op.state!=="completed"||op.ledgerHash!==p.txHash)issue("proof",id,"orphan-completed-withdrawal-proof","blocking");
+      }
+      if(p.kind==="payout"&&p.status==="refund_sent"&&![...ops.values()].some(o=>o.kind==="refund"&&o.state==="completed"&&o.ledgerOperationId===p.operationId&&o.ledgerHash===p.txHash))
+        issue("proof",id,"orphan-completed-refund-proof","blocking");
+    }
   }
   findings.sort((a,b)=>a.merchantId.localeCompare(b.merchantId)||a.kind.localeCompare(b.kind)||a.recordId.localeCompare(b.recordId)||a.code.localeCompare(b.code));
   const body:ReportBody={format:1,generatedAt,...chain,recoveryRequired:!!recovery&&recovery.cleared_at===null,restoredAt:recovery?.restored_at??null,

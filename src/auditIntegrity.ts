@@ -88,12 +88,12 @@ function domainPayload(db:DatabaseSync,header:DomainHeader) {
 // and revocations. last_seen is the only intentionally volatile session field
 // excluded; rate limit counters are not authority state.
 function identityDigest(db:DatabaseSync):string {
-  const tables=["merchant_accounts","merchant_principals","merchant_sessions","merchant_recovery_codes","merchant_mfa_recovery_codes"];
+  const tables=["merchant_accounts","merchant_principals","merchant_sessions","merchant_recovery_codes","merchant_mfa_recovery_codes","merchant_identity_schema"];
   const values=tables.map(table=>{
     if(!exists(db,table))return [table,[]];
     const rows=db.prepare(`SELECT * FROM ${table}`).all();
-    const normalized=rows.map(row=>Object.entries(row).filter(([k,v])=>!(table==="merchant_sessions"&&k==="last_seen")&&v!==null).sort(([a],[b])=>a.localeCompare(b)));
-    normalized.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    const normalized=rows.map(row=>Object.entries(row).filter(([k,v])=>!(table==="merchant_sessions"&&k==="last_seen")&&v!==null).sort(([a],[b])=>a<b?-1:a>b?1:0));
+    normalized.sort((a,b)=>{const left=JSON.stringify(a),right=JSON.stringify(b);return left<right?-1:left>right?1:0;});
     return [table,normalized];
   });
   return digest(values);
@@ -130,11 +130,11 @@ export function initializeAuditChain(db:DatabaseSync,legacy:boolean):void {
   append(db,"identity",{reason:legacy?"legacy-bootstrap":"fresh-schema",digest:identityDigest(db)},false);
 }
 
-export function appendFinancialDomainAudit(db:DatabaseSync,merchantId:string,domain:string):void {
+export function appendFinancialDomainAudit(db:DatabaseSync,merchantId:string,domain:string,details:Record<string,unknown>={}):void {
   requireTx(db);
   const header=db.prepare("SELECT merchant_id,domain,revision,metadata FROM merchant_domains WHERE merchant_id=? AND domain=?").get(merchantId,domain) as DomainHeader|undefined;
   if(!header)throw new Error("Audited financial domain missing.");
-  append(db,"domain",domainPayload(db,header));
+  append(db,"domain",{...details,...domainPayload(db,header)});
 }
 
 export function appendMerchantAudit(db:DatabaseSync,input:MerchantAuditInput):void {

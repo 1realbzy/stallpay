@@ -119,7 +119,7 @@ test("new approvals require active matching merchant session in the same committ
   const initial=readDomain("store",merchant);
   assert.throws(()=>writeDomain("store",initial.version,{},[approved("revoked-session")],merchant),/expired or revoked/);
   assert.throws(()=>writeDomain("store",initial.version,{},[approved("expired-session")],merchant),/expired|revoked|authorization|approval/i);
-  // Stale MFA is asserted through the integrated approval guard once merged.
+  assert.throws(()=>writeDomain("store",initial.version,{},[approved("stale-mfa-session","auth-one",merchant,now-20*60*1000)],merchant),/permission|fresh MFA/i);
   assert.throws(()=>writeDomain("store",initial.version,{},[approved("active-session","auth-one","10000000-0000-4000-8000-000000000005")],merchant),/authenticated merchant session/);
   assert.throws(()=>writeDomain("store",initial.version,{},[{kind:"financialOperations",id:"op-one",value:{id:"op-one",authorization:{id:"auth-one"}}}],merchant),/authenticated merchant session/);
   assert.equal(readDomain("store",merchant).version,0);

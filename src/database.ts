@@ -45,6 +45,9 @@ function migrateSchema(db:DatabaseSync,allowLegacyAuditBootstrap=false) {
     const row = db.prepare("SELECT version FROM stallpay_schema_version WHERE singleton=1").get() as {version:number}|undefined;
     if(row?.version===1){
       if(!allowLegacyAuditBootstrap)throw new Error("Legacy schema requires explicit audit bootstrap. Stop writers, preserve a backup, review legacy history and use db migrate-audit.");
+      const integrity=db.prepare("PRAGMA integrity_check").all();
+      if(integrity.length!==1||Object.values(integrity[0])[0]!=="ok"||db.prepare("PRAGMA foreign_key_check").all().length)
+        throw new Error("Legacy SQLite integrity or foreign-key check failed.");
       initializeAuditChain(db,true);
       db.prepare("UPDATE stallpay_schema_version SET version=? WHERE singleton=1").run(SCHEMA_VERSION);
       return;
@@ -237,6 +240,28 @@ function replaceInTransaction(db:DatabaseSync,merchant:string,domain:Domain,vers
   const prior=db.prepare("SELECT revision FROM merchant_domains WHERE merchant_id=? AND domain=?").get(merchant,domain) as {revision:number}|undefined;
   if ((prior?.revision ?? 0)!==version) throw new Error("Concurrent storage update; request may be reserved or outcome unknown. Reload and reconcile before retrying.");
   if(domain==="store" && !legacyMigration)enforceNewApprovals(db,merchant,entries);
+  const actor=merchantContext() as (ReturnType<typeof merchantContext>&{principalId?:string;role?:string})|undefined;
+  const auditActor=legacyMigration?{actor:"legacy-import"}:actor?
+    {actor:actor.sessionId?"authenticated":"background",sessionId:actor.sessionId??null,principalId:actor.principalId??null}:
+    {actor:"local-cli"};
+  const transitions:Record<string,unknown>[]=[];
+  if(domain==="store"){
+    type OpSummary={state?:string;kind?:string;authorization?:{id?:string;principalId?:string};ledgerHash?:string};
+    const priorRows=db.prepare("SELECT record_id,payload FROM merchant_records WHERE merchant_id=? AND domain='store' AND kind='financialOperations'").all(merchant) as {record_id:string;payload:string}[];
+    const previous=new Map(priorRows.map(r=>[r.record_id,JSON.parse(r.payload) as OpSummary]));
+    const safeId=(v:unknown)=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v)?v:null;
+    const state=(v:unknown)=>typeof v==="string"&&["starting","unknown","started","review","released","funded","completed","exception"].includes(v)?v:null;
+    const kind=(v:unknown)=>v==="refund"||v==="withdrawal"?v:null;
+    for(const entry of entries.filter(e=>e.kind==="financialOperations")){
+      const before=previous.get(entry.id),after=entry.value as OpSummary;
+      // IDs, states and public Testnet transaction hash only. No amount,
+      // recipient details, provider secrets, XDR or free text is copied.
+      if(JSON.stringify(before)!==JSON.stringify(after))transitions.push({operationId:safeId(entry.id),kind:kind(after.kind),from:state(before?.state),to:state(after.state),
+        approvalId:safeId(after.authorization?.id),principalId:safeId(after.authorization?.principalId),ledgerHash:typeof after.ledgerHash==="string"&&/^[a-f0-9]{64}$/.test(after.ledgerHash)?after.ledgerHash:null});
+      previous.delete(entry.id);
+    }
+    for(const [id,op] of previous)transitions.push({operationId:safeId(id),kind:kind(op.kind),from:state(op.state),to:"removed"});
+  }
   db.prepare("INSERT INTO merchant_domains(merchant_id,domain,revision,metadata) VALUES(?,?,?,?) ON CONFLICT(merchant_id,domain) DO UPDATE SET revision=excluded.revision,metadata=excluded.metadata").run(merchant,domain,version+1,JSON.stringify(metadata));
   db.prepare("DELETE FROM merchant_records WHERE merchant_id=? AND domain=?").run(merchant,domain);
   const insert=db.prepare("INSERT INTO merchant_records(merchant_id,domain,kind,record_id,position,payload) VALUES(?,?,?,?,?,?)");
@@ -247,7 +272,7 @@ function replaceInTransaction(db:DatabaseSync,merchant:string,domain:Domain,vers
     insert.run(merchant,domain,entry.kind,entry.id,position,JSON.stringify(entry.value));
     positions.set(entry.kind,position+1);
   }
-  appendFinancialDomainAudit(db,merchant,domain);
+  appendFinancialDomainAudit(db,merchant,domain,{...auditActor,financialTransitions:transitions});
 }
 export function writeDomain(domain:Domain,version:number,metadata:Record<string,unknown>,entries:Entry[],merchant=currentMerchantId()):void {
   merchantId(merchant);
@@ -299,6 +324,8 @@ export function verifyDatabase(file:string,checkpoint?:AuditCheckpoint) {
 export async function backupDatabase(destination:string):Promise<void> {
   destination=path.resolve(destination);
   if(destination===databasePath) throw new Error("Backup destination must differ from live database.");
+  const source=lstatSync(databasePath,{throwIfNoEntry:false});
+  if(!source||!source.isFile()||source.isSymbolicLink())throw new Error("Existing regular live database required for backup.");
   if(lstatSync(destination,{throwIfNoEntry:false})||existsSync(destination+"-wal")||existsSync(destination+"-shm"))throw new Error("Backup destination already exists (EEXIST).");
   mkdirSync(path.dirname(destination),{recursive:true,mode:0o700});
   const temporary=path.join(path.dirname(destination),".backup-"+randomUUID()+".sqlite");
