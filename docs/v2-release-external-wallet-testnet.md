@@ -7,6 +7,22 @@ The release test uses actual official Stellar Testnet ledger execution and a sim
 1. Generate a fresh isolated fixture using `node --import tsx scripts/create-testnet-pilot-fixture.ts --port 19207`. Keep fixture files private and never use real or existing keys.
 2. For this explicitly authorized Testnet test only, fund the disposable accounts and canonical USDC trustlines using `node --import tsx scripts/create-testnet-pilot-fixture.ts --dir "$FIXTURE" --fund-testnet`. Obtain disposable canonical Testnet USDC via the official Circle faucet, or a separately bounded official Testnet-only direct path payment from Friendbot XLM; no automatic faucet retry. Confirm the canonical issuer `GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`, official network passphrase and balances before signing.
 3. Create a private provisioning environment containing the fixture **merchant public key** and disposable buyer/anchor secrets only. Do not load the fixture wallet secret into the operator provisioning or server process. Use the external-wallet provisioning mode `provisionMerchant({email,password,merchantPublicKey,externalDemoKeys:{buyerSecret,anchorSecret}})` from the protected operator terminal. The external merchant seed remains with the local signing wallet.
+   From a clean operator terminal, use a private `public-provision.env` (0600) containing `STALLPAY_MERCHANT_PUBLIC_KEY`, `BUYER_SECRET` and `ANCHOR_SECRET`, and **not** `MERCHANT_SECRET`. For the deliberately pre-funded simulator fixture, the following imports only those two mock keys and the merchant public address. Never source `wallet.env` into the server or provisioning environment.
+
+   ```bash
+   node --env-file="$FIXTURE/server.env" --env-file="$FIXTURE/operator.env" \
+     --env-file="$FIXTURE/public-provision.env" --import tsx --input-type=module -e '
+     import {provisionMerchant} from "./src/merchantAuth.ts";
+     if (process.env.MERCHANT_SECRET) throw Error("Merchant seed forbidden in provisioning");
+     const p=await provisionMerchant({email:process.env.STALLPAY_PROVISION_EMAIL,
+       password:process.env.STALLPAY_PROVISION_PASSWORD,
+       merchantPublicKey:process.env.STALLPAY_MERCHANT_PUBLIC_KEY,
+       externalDemoKeys:{buyerSecret:process.env.BUYER_SECRET,anchorSecret:process.env.ANCHOR_SECRET}});
+     console.log(JSON.stringify(p));'
+   ```
+
+   The displayed tenant ID/address are public disposable fixture metadata only. Set `STALLPAY_MERCHANT_ID` for staff provisioning to that returned ID. Generate separate synthetic email/password records in private operator files (`clerk@example.invalid`, `approver@example.invalid` are examples, not shared accounts), set `STALLPAY_STAFF_ROLE` independently (`clerk` / `approver`), then run `node --env-file="$FIXTURE/server.env" --env-file="$FIXTURE/STAFF_OPERATOR.env" --import tsx scripts/merchant-admin.ts create-staff` and `... enroll-mfa` for each using fresh private MFA output. See the [operator runbook](v2-merchant-auth.md). Clear inherited real keys, credentials and `.env` before all commands; only existing authorized Testnet proxy settings may be needed for the explicit network test.
+
 4. Provision distinct clerk and approver identities for the same fixture merchant, enroll each principal's TOTP factor separately. Save protected one-time enrollment outputs only in local owner-readable files. Do not share passwords, OTPs, recovery codes or wallet seeds in evidence.
 5. Start the isolated loopback app with its protected `server.env` only. Verify the returned health network is Testnet. The versioned keyring and independent audit key must be available and the database recovery gate clear.
 
