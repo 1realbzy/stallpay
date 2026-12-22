@@ -80,6 +80,7 @@ export function authorizationBound(op?:FinancialOperation):boolean {
   return !!op?.authorization && op.authorization.merchantId===currentMerchantId() && (merchantContext()?op.authorization.actor==="authenticated-merchant" && !!op.authorization.sessionId:op.authorization.actor==="local-cli" || op.authorization.actor==="authenticated-merchant");
 }
 export function authorizationReleasable(op?:FinancialOperation):boolean{
+  try{merchantContext()?.assertSessionActive?.();}catch{return false;}
   return authorizationBound(op) && (!merchantContext() || !!op?.authorization?.principalId && typeof op.authorization.mfaAt==="number" && canApproveFinancial() && merchantContext()?.principalId===op.authorization.principalId && merchantContext()?.sessionId===op.authorization.sessionId);
 }
 export function approvedLedger(op: FinancialOperation, hash: string, closedAt: string): boolean {

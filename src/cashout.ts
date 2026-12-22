@@ -83,6 +83,7 @@ export async function withdrawalChallenge(anchor:AnchorChoice){
   if(!response.ok||!json.transaction)throw new Error("SEP-10 challenge unavailable.");
   const read=WebAuth.readChallengeTx(json.transaction,endpoints.signingKey,Networks.TESTNET,endpoints.homeDomain,new URL(endpoints.webAuthEndpoint).host);
   if(read.clientAccountID!==merchant.publicKey())throw new Error("Challenge account mismatch.");
+  merchantContext()?.assertSessionActive?.();
   const hash=TransactionBuilder.fromXDR(json.transaction,Networks.TESTNET).hash().toString("hex");
   return {challengeXdr:json.transaction,challengeBinding:challengeMac(anchor,hash)};
 }

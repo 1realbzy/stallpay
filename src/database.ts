@@ -201,7 +201,7 @@ function enforceNewApprovals(db:DatabaseSync,merchant:string,entries:Entry[]):vo
   const alreadyApproved=new Set(old.filter(r=>approvalOf(JSON.parse(r.payload))).map(r=>r.record_id));
   const oldPrep=new Map(old.map(r=>[r.record_id,prep(JSON.parse(r.payload))]));
   const currentEntries=new Map(entries.filter(e=>e.kind==="financialOperations").map(e=>[e.id,e.value]));
-  for(const r of old){const oldValue=JSON.parse(r.payload);const newValue=currentEntries.get(r.record_id) as {challengeHash?:string}|undefined;if(oldValue.preparation&&(!newValue||JSON.stringify(prep(oldValue))!==JSON.stringify(prep(newValue))))throw new Error("Financial preparer is immutable.");if(oldValue.challengeHash!==newValue?.challengeHash&&oldValue.challengeHash)throw new Error("SEP-10 challenge consumption is immutable.");}
+  for(const r of old){const oldValue=JSON.parse(r.payload);const newValue=currentEntries.get(r.record_id) as {challengeHash?:string}|undefined;if(oldValue.preparation&&(!newValue||JSON.stringify(prep(oldValue))!==JSON.stringify(prep(newValue))))throw new Error("Financial preparer is immutable.");if(newValue&&oldValue.challengeHash!==newValue.challengeHash||!newValue&&oldValue.challengeHash)throw new Error("SEP-10 challenge consumption is immutable.");}
   const account=tableExists(db,"merchant_accounts")?db.prepare("SELECT * FROM merchant_accounts WHERE id=?").get(merchant) as {merchant_key:string}|undefined:undefined;
   const separate=account?.merchant_key==="external:v1"||tableExists(db,"merchant_principals")&&Number((db.prepare("SELECT count(*) n FROM merchant_principals WHERE merchant_id=?").get(merchant) as {n:number}).n)>1;
   for(const entry of entries.filter(e=>e.kind==="financialOperations")){
