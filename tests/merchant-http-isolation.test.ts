@@ -131,6 +131,15 @@ test("merchant HTTP sessions isolate real fixture records, exact approvals, form
     const wrong=async(email:string)=>fetch(base+"/api/auth/login",{method:"POST",headers:{"content-type":"application/json",origin:base},body:JSON.stringify({email,password:"wrong-test-credential"})});
     const [x,y]=await Promise.all([wrong("merchant-b@example.invalid"),wrong("not-a-merchant@example.invalid")]);assert.equal(x.status,401);assert.equal(y.status,401);assert.deepEqual(await x.json(),await y.json());
     let limited=false;for(let k=0;k<9;k++){const r=await wrong("not-a-merchant@example.invalid");if(r.status===429){limited=true;break}}assert.ok(limited);
+    // Invalid CSRF requests count against the authenticated financial bucket.
+    let csrfLimited=false;
+    for(let attempts=0;attempts<23;attempts++){
+      const r=await call(sa,"/api/cashouts","POST",{anchor:"mock",amount:"2"},{"x-csrf-token":""});
+      if(r.status===429){assert.equal(r.headers.get("retry-after"),"60");csrfLimited=true;break}
+      assert.equal(r.status,403);
+    }
+    assert.ok(csrfLimited);
+    assert.equal((await call(sb,"/api/auth/session")).status,200);
     assert.equal((await call(sa,"/api/auth/logout","POST")).status,200);
     assert.equal((await call(sa,"/api/auth/session")).status,401);
     assert.equal((await call(sb,"/api/auth/session")).status,200);

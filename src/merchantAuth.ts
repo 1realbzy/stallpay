@@ -121,7 +121,7 @@ export async function provisionMerchant(input:{email:string,password:string,lega
 function allow(bucket:string,limit:number,period:number,now=Date.now()):boolean {
   return use(conn=>tx(conn,()=>{
     conn.prepare("DELETE FROM merchant_rate_limits WHERE expires_at<=?").run(now);
-    const row=conn.prepare("INSERT INTO merchant_rate_limits VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET hits=hits+1 RETURNING hits").get(bucket,now+period) as {hits:number};
+    const row=conn.prepare("INSERT INTO merchant_rate_limits VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET hits=MIN(hits+1,?) RETURNING hits").get(bucket,now+period,limit+1) as {hits:number};
     return row.hits<=limit;
   }));
 }
@@ -141,7 +141,7 @@ export async function login(req:Request,res:Response):Promise<void> {
   const ip=req.socket.remoteAddress??"unknown";
   const byIp=allow("login-ip:"+hash(ip),30,15*60_000);
   const byEmail=byIp && allow("login-account:"+hash(email),8,15*60_000);
-  if(!byIp||!byEmail){res.status(429).json({error:"Too many attempts. Try later."});return;}
+  if(!byIp||!byEmail){res.setHeader("Retry-After","900");res.status(429).json({error:"Too many attempts. Try later."});return;}
   const row=use(c=>c.prepare("SELECT * FROM merchant_accounts WHERE email=?").get(email) as Merchant|undefined);
   // Dummy derivation for absent accounts; no account enumeration through errors.
   const candidate=await passwordHash(password,row?.salt??"00000000000000000000000000000000");
@@ -178,16 +178,19 @@ export const requireMerchant:RequestHandler=(req,res,next)=>{
   res.setHeader("X-Request-Id",requestId);
   const identity=lookup(req);
   if(!identity){
-    if(!allow("unauthenticated:"+hash(req.socket.remoteAddress??"unknown"),120,60_000)){res.status(429).json({error:"Too many requests."});return;}
+    if(!allow("unauthenticated:"+hash(req.socket.remoteAddress??"unknown"),120,60_000)){res.setHeader("Retry-After","60");res.status(429).json({error:"Too many requests."});return;}
     audit("http.authentication","denied",undefined,undefined,requestId);res.status(401).json({error:"Sign in required."});return;}
   const mutation=!["GET","HEAD","OPTIONS"].includes(req.method), merchantId=identity.merchant.id;
-  if(mutation&&!safeEqual(req.header("x-csrf-token")??"",identity.csrf)){
-    audit("http.csrf","denied",merchantId,identity.merchant.sessionId,requestId);res.status(403).json({error:"Invalid CSRF token."});return;
-  }
   const financial=mutation&&(/\/(cashouts|fee-bump|demo-pay|proposals)(\/|$)/.test(req.path)||req.path.startsWith("/mock-anchor/"));
   if(!allow("merchant:"+merchantId+":"+(mutation?"write":"read"),mutation?60:240,60_000)||
       (financial&&!allow("financial:"+merchantId,20,60_000))){
-    audit("http.rate","denied",merchantId,identity.merchant.sessionId,requestId);res.status(429).json({error:"Too many requests."});return;
+    // Log a bounded rate-limit event rather than allowing repeated denied
+    // attempts to grow the append-only audit indefinitely.
+    if(allow("rate-audit:"+merchantId,1,60_000))audit("http.rate","denied",merchantId,identity.merchant.sessionId,requestId);
+    res.setHeader("Retry-After","60");res.status(429).json({error:"Too many requests."});return;
+  }
+  if(mutation&&!safeEqual(req.header("x-csrf-token")??"",identity.csrf)){
+    audit("http.csrf","denied",merchantId,identity.merchant.sessionId,requestId);res.status(403).json({error:"Invalid CSRF token."});return;
   }
   // Passive five-second dashboard polling must not keep an idle session alive.
   const stillActive=use(c=>c.prepare("SELECT 1 FROM merchant_sessions s JOIN merchant_accounts m ON m.id=s.merchant_id WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.last_seen>? AND s.created_at>? AND m.disabled=0").get(identity.tokenHash,Date.now()-SESSION_IDLE,Date.now()-SESSION_MAX));
