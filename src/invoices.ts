@@ -5,6 +5,7 @@ import { applyPayout } from "./refunds.ts";
 import { muxedAddress, newMuxedId } from "./muxed.ts";
 import { ghsToXlm, publicCatalogue, roundCedis } from "./catalogue.ts";
 import { config } from "./config.ts";
+import { publicCashout } from "./cashout.ts";
 import { parseWithLlm } from "./llm.ts";
 import { applyPayment, buildLedger, invoiceBalances, summarise } from "./matcher.ts";
 import { makeMemo } from "./memo.ts";
@@ -264,7 +265,7 @@ export async function dashboard() {
       explorerUrl: explorerTxUrl(payment.transactionHash),
     })),
     proofs: (await loadProofs()).reverse(),
-    cashouts: [...(store.cashouts ?? [])].reverse().map(({ token: _token, ...rest }) => rest),
+    cashouts: [...(store.cashouts ?? [])].reverse().map(publicCashout),
     agent,
   };
 }
