@@ -7,6 +7,8 @@ import { USDC_TESTNET_ISSUER } from "../src/assets.ts";
 import { applyPayment, invoiceBalances } from "../src/matcher.ts";
 import { isMuxedAddress, muxedAddress, newMuxedId, parseMuxedAddress } from "../src/muxed.ts";
 import { mergeProofs, proofFromTransaction } from "../src/proofs.ts";
+import { release, transactionTerms, type FinancialOperation } from "../src/financial.ts";
+import { buildUnsignedRefund } from "../src/stellar.ts";
 import { applyPayout } from "../src/refunds.ts";
 import { buildFeeBump, buildSponsoredSellerTx, checkFeeBumpPolicy } from "../src/sponsorship.ts";
 import type { AgentProposal, IncomingPayment, Invoice } from "../src/types.ts";
@@ -137,31 +139,57 @@ describe("refund status from on-chain payouts", () => {
   const payout = (overrides: Partial<Parameters<typeof applyPayment>[2]> = {}) =>
     incoming({ id: "op-r1", from: MERCHANT, to: BUYER, amount: "0.25", memo: "RF-SP-MUXA2345", transactionHash: "e".repeat(64), ...overrides });
 
-  it("closes the refund proposal, links the payout proof and settles the invoice", () => {
+  function approvedRefund(amount = "0.25") {
+    const proposal = refundProposal({ refund: buildUnsignedRefund({ sourcePublicKey: MERCHANT, sequence: "1", destination: BUYER, amount, asset: "USDC", memo: "RF-SP-MUXA2345" }) });
+    const terms = transactionTerms({ xdr: proposal.refund!.xdr!, source: MERCHANT, recipient: BUYER, amount, asset: "USDC", memo: "RF-SP-MUXA2345", memoType: "text", scope: proposal.id });
+    const op: FinancialOperation = { id: "operation-1", kind: "refund", state: "review", terms, history: [] };
+    release(op, terms, terms.revision, new Date("2026-11-27T00:00:01Z"));
+    proposal.status = "approved";
+    proposal.operationId = op.id;
+    return { proposal, op, payment: payout({ amount, transactionHash: terms.hash }) };
+  }
+  it("closes only an exact approved refund, links payout proof and settles invoice", () => {
     const inv = overpaid();
-    const proposal = refundProposal();
-    const result = applyPayout([inv], [proposal], payout(), MERCHANT, new Date("2026-11-27T00:01:00Z"));
+    const { proposal, op, payment } = approvedRefund();
+    const result = applyPayout([inv], [proposal], payment, MERCHANT, new Date("2026-11-27T00:01:00Z"), [op]);
     assert.equal(result.applied, true);
     assert.equal(proposal.status, "completed");
-    assert.equal(proposal.refundTxHash, "e".repeat(64));
+    assert.equal(proposal.refundTxHash, payment.transactionHash);
     assert.equal(proposal.refundProofId, "payout:op-r1");
     assert.equal(proposal.completedAt, "2026-11-27T00:01:00.000Z");
     assert.equal(inv.refundedXlm, "0.25");
     assert.equal(inv.status, "paid");
     assert.equal(invoiceBalances(inv, 15).excessXlm, "0");
+    assert.equal(op.state, "completed");
 
-    const { proofs } = mergeProofs([], { payouts: [payout()], invoices: [inv], proposals: [proposal] });
+    const { proofs } = mergeProofs([], { payouts: [payment], invoices: [inv], proposals: [proposal] });
     assert.equal(proofs[0].proposalId, "prop-refund");
     assert.equal(proofs[0].status, "refund_sent");
   });
 
-  it("is idempotent for the same payout", () => {
+  it("is idempotent for the same payout and rejects duplicate hashes", () => {
     const inv = overpaid();
-    const proposal = refundProposal();
-    applyPayout([inv], [proposal], payout(), MERCHANT);
-    const again = applyPayout([inv], [proposal], payout(), MERCHANT);
-    assert.equal(again.applied, false);
+    const { proposal, op, payment } = approvedRefund();
+    applyPayout([inv], [proposal], payment, MERCHANT, new Date(), [op]);
+    assert.equal(applyPayout([inv], [proposal], payment, MERCHANT, new Date(), [op]).applied, false);
+    assert.equal(applyPayout([inv], [proposal], { ...payment, id: "duplicate" }, MERCHANT, new Date(), [op]).applied, false);
     assert.equal(inv.refundedXlm, "0.25");
+  });
+
+  it("does not settle unapproved, wrong hash, wrong recipient, wrong amount or expired refund", () => {
+    const inv = overpaid();
+    const { proposal, op, payment } = approvedRefund();
+    for (const bad of [
+      { ...payment, transactionHash: "f".repeat(64) },
+      { ...payment, to: MERCHANT },
+      { ...payment, amount: "0.1" },
+      { ...payment, createdAt: "2100-01-01T00:00:00Z" },
+      { ...payment, createdAt: "2025-01-01T00:00:00Z" },
+      { ...payment, toMuxedId: "9" },
+    ]) assert.equal(applyPayout([inv], [proposal], bad, MERCHANT, new Date(), [op]).applied, false);
+    assert.equal(applyPayout([inv], [refundProposal()], payment, MERCHANT).applied, false);
+    assert.equal(inv.refundedXlm, undefined);
+    assert.equal(proposal.status, "approved");
   });
 
   it("ignores payouts in the wrong asset or without an RF- memo", () => {
@@ -174,7 +202,7 @@ describe("refund status from on-chain payouts", () => {
 
   it("stops the agent from proposing the same refund again", () => {
     const inv = overpaid();
-    const proposal = refundProposal();
+    const { proposal, op, payment } = approvedRefund("0.1");
     const pay: IncomingPayment = { ...incoming({ amount: "1.5", memo: "SP-MUXA2345" }), match: "overpaid", invoiceId: "inv-1" };
     const observation = (kind: AgentObservation["kind"], i: Invoice): AgentObservation => ({
       kind,
@@ -189,7 +217,7 @@ describe("refund status from on-chain payouts", () => {
     // Pending refund exists: no duplicate.
     assert.equal(decide(observation("overpaid", inv)).action, "noop");
     // Partial refund (0.1 of 0.25): a fresh proposal for the rest.
-    applyPayout([inv], [proposal], payout({ amount: "0.1" }), MERCHANT);
+    applyPayout([inv], [proposal], payment, MERCHANT, new Date(), [op]);
     assert.equal(proposal.status, "completed");
     assert.equal(inv.status, "overpaid");
     const next = decide(observation("overpaid", inv));

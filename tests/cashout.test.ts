@@ -213,7 +213,8 @@ describe("safe withdrawal boundaries", () => {
     const completed = pending({ status: "completed", external_transaction_id: "example-ref" });
     assert.equal(cashoutStatus(completed, false), "unknown_settlement");
     assert.equal(cashoutStatus({ ...completed, external_transaction_id: null }, true), "unknown_settlement");
-    assert.equal(cashoutStatus(completed, true), "completed");
+    assert.equal(cashoutStatus(completed, true), "unknown_settlement");
+    assert.equal(cashoutStatus(completed, true, true), "completed");
     assert.equal(cashoutStatus({ ...completed, status: "pending_anchor" }, true), "pending_anchor");
     const old = publicCashout({ status: "completed", token: "secret" } as CashoutRecord);
     assert.equal(old.status, "unknown_settlement");

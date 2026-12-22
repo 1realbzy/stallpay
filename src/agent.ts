@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { assetLabel } from "./assets.ts";
+import { assetLabel, assetKey } from "./assets.ts";
+import { compareXlm } from "./catalogue.ts";
+import { financialOps, release, transactionTerms, transition } from "./financial.ts";
 import { config } from "./config.ts";
 import {
   collectObservations,
@@ -83,7 +85,7 @@ export async function runAgentOnce(options: { now?: Date; enrich?: boolean } = {
     observed,
     proposed: created.length,
     noops,
-    proposals: created,
+    proposals: created.map((p) => publicProposal(p)),
     decisions: logs,
   };
 }
@@ -166,6 +168,13 @@ async function buildProposal(
       memo: decision.refundMemo!,
       asset: decision.refundAsset,
     });
+    if (base.refund.xdr) {
+      const terms = refundTerms(base, merchant);
+      const id = randomUUID();
+      base.operationId = id;
+      base.approvalRevision = terms.revision;
+      financialOps(store).push({ id, kind: "refund", resourceId: base.id, state: "review", terms, history: [{ state: "review", at: now.toISOString(), detail: "Exact refund awaiting approval." }] });
+    }
   }
 
   if (decision.action === "suggest_match") {
@@ -188,7 +197,7 @@ function autoApprove(store: StoreData, proposal: AgentProposal, now: Date, detai
   void detail;
 }
 
-export async function approveProposal(id: string, options: { chosenInvoiceId?: string; now?: Date } = {}): Promise<AgentProposal> {
+export async function approveProposal(id: string, options: { chosenInvoiceId?: string; revision?: string; now?: Date } = {}): Promise<AgentProposal> {
   const now = options.now ?? new Date();
   let approved: AgentProposal | undefined;
   await updateStore((store) => {
@@ -196,6 +205,23 @@ export async function approveProposal(id: string, options: { chosenInvoiceId?: s
     const proposal = store.proposals.find((item) => item.id === id);
     if (!proposal) throw new Error("Proposal not found");
     if (proposal.status !== "pending") throw new Error(`Proposal is already ${proposal.status}`);
+    if (proposal.kind === "money") {
+      const invoice = getInvoice(store, proposal.invoiceId ?? "");
+      const merchant = merchantKeypair().publicKey();
+      const terms = refundTerms(proposal, merchant);
+      const op = financialOps(store).find((o) => o.id === proposal.operationId);
+      if (!invoice || !op || proposal.type !== "propose_refund" ||
+          compareXlm(invoiceBalances(invoice, config.ghsPerXlm).excessXlm, terms.amount) !== 0 ||
+          assetKey(invoice.asset ?? "XLM") !== terms.asset ||
+          !store.payments.some((p) => p.invoiceId === invoice.id && p.from === terms.recipient && invoice.paymentIds.includes(p.id))) {
+        throw new Error("Refund no longer matches the invoice, or has no reviewable authorization.");
+      }
+      if (financialOps(store).some((o) => o.kind === "refund" && o.id !== op.id && o.authorization &&
+          o.state !== "completed" && store.proposals.some((p) => p.operationId === o.id && p.invoiceId === invoice.id))) {
+        throw new Error("Another released refund requires reconciliation first.");
+      }
+      release(op, terms, options.revision ?? "", now);
+    }
     if (options.chosenInvoiceId) proposal.chosenInvoiceId = options.chosenInvoiceId;
     applyApproval(store, proposal, now);
     store.decisions.unshift({
@@ -222,7 +248,7 @@ export async function approveProposal(id: string, options: { chosenInvoiceId?: s
     approved = proposal;
   });
   if (!approved) throw new Error("Proposal was not updated");
-  return approved;
+  return publicProposal(approved, (await loadStore()).financialOperations);
 }
 
 export async function rejectProposal(id: string, reason = ""): Promise<AgentProposal> {
@@ -234,6 +260,8 @@ export async function rejectProposal(id: string, reason = ""): Promise<AgentProp
     if (!proposal) throw new Error("Proposal not found");
     if (proposal.status !== "pending") throw new Error(`Proposal is already ${proposal.status}`);
     proposal.status = "rejected";
+    const op = financialOps(store).find((o) => o.id === proposal.operationId);
+    if (op) transition(op, "exception", "Seller rejected unsigned proposal.", now);
     proposal.rejectedAt = now.toISOString();
     proposal.rejectionReason = reason.trim();
     proposal.nextChaseAt = null;
@@ -260,7 +288,7 @@ export async function rejectProposal(id: string, reason = ""): Promise<AgentProp
     rejected = proposal;
   });
   if (!rejected) throw new Error("Proposal was not updated");
-  return rejected;
+  return publicProposal(rejected);
 }
 
 export async function updatePolicy(patch: Partial<AgentPolicy>): Promise<AgentPolicy> {
@@ -279,11 +307,26 @@ export async function agentView() {
   return {
     policy: store.policy,
     lastRunAt: store.agentLastRunAt ?? null,
-    pending,
-    proposals: recent,
+    pending: pending.map((p) => publicProposal(p, store.financialOperations)),
+    proposals: recent.map((p) => publicProposal(p, store.financialOperations)),
     decisions: store.decisions.slice(0, 50),
     pendingCount: pending.length,
   };
+}
+
+function refundTerms(proposal: AgentProposal, source: string) {
+  const refund = proposal.refund;
+  if (!refund?.xdr) throw new Error("Refund has no exact unsigned transaction. Reconcile and prepare a fresh proposal.");
+  return transactionTerms({ xdr: refund.xdr, source, recipient: refund.destination, amount: refund.amountXlm,
+    asset: refund.asset ?? "XLM", memo: refund.memo, memoType: "text", scope: proposal.id });
+}
+function publicProposal(proposal: AgentProposal, operations: import("./financial.ts").FinancialOperation[] = []): AgentProposal {
+  if (!proposal.refund) return proposal;
+  const op = operations.find((o) => o.id === proposal.operationId);
+  const released = proposal.status === "approved" && op?.state === "released" && !!op.authorization &&
+    op.terms?.revision === op.authorization.revision && Date.now() < Date.parse(op.authorization.expiresAt);
+  return { ...proposal, refund: { ...proposal.refund, xdr: released ? proposal.refund.xdr : null,
+    sep7Tx: released ? proposal.refund.sep7Tx : null, sep7Pay: null } };
 }
 
 function applyApproval(store: StoreData, proposal: AgentProposal, now: Date): void {

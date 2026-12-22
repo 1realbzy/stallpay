@@ -5,7 +5,7 @@ import { applyPayout } from "./refunds.ts";
 import { muxedAddress, newMuxedId } from "./muxed.ts";
 import { ghsToXlm, publicCatalogue, roundCedis } from "./catalogue.ts";
 import { config } from "./config.ts";
-import { publicCashout } from "./cashout.ts";
+import { publicCashout, publicProof } from "./cashout.ts";
 import { parseWithLlm } from "./llm.ts";
 import { applyPayment, buildLedger, invoiceBalances, summarise } from "./matcher.ts";
 import { makeMemo } from "./memo.ts";
@@ -186,18 +186,21 @@ export async function syncPayments() {
       createdAt: proof.ledgerClosedAt,
       ledger: proof.ledger,
       feeAccount: proof.feeAccount ?? null,
+      toMuxedId: proof.muxedId ?? null,
     }));
   const applied = await updateStore(async (store) => {
     const { payments, outgoing, cursor } = await fetchNewPayments(merchant, store.cursor);
-    payouts = outgoing;
+    const observed = store.observedPayouts ??= [];
+    for (const payout of outgoing) if (!observed.some((o) => o.id === payout.id)) observed.push(payout);
+    payouts = observed;
     for (const incoming of payments) {
       if (store.payments.some((item) => item.id === incoming.id)) continue;
       const result = applyPayment(store.invoices, store.payments, incoming, merchant);
       store.invoices = result.invoices;
       store.payments.push(result.payment);
     }
-    for (const payout of [...loggedPayouts, ...outgoing]) {
-      applyPayout(store.invoices, store.proposals, payout, merchant);
+    for (const payout of [...loggedPayouts, ...payouts]) {
+      applyPayout(store.invoices, store.proposals, payout, merchant, new Date(), store.financialOperations ?? []);
     }
     if (cursor) store.cursor = cursor;
   });
@@ -264,8 +267,8 @@ export async function dashboard() {
       ...payment,
       explorerUrl: explorerTxUrl(payment.transactionHash),
     })),
-    proofs: (await loadProofs()).reverse(),
-    cashouts: [...(store.cashouts ?? [])].reverse().map(publicCashout),
+    proofs: (await loadProofs()).reverse().map((p) => publicProof(p, store)),
+    cashouts: [...(store.cashouts ?? [])].reverse().map((r) => publicCashout(r, store.financialOperations)),
     agent,
   };
 }

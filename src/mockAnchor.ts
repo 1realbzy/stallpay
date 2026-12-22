@@ -1,12 +1,14 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Horizon, Keypair, Networks, WebAuth } from "@stellar/stellar-sdk";
 import { assetKey, USDC_TESTNET_ISSUER } from "./assets.ts";
 import { compareXlm, subtractXlm } from "./catalogue.ts";
 import { config } from "./config.ts";
 import type { AnchorEndpoints, FetchLike, Sep24Status, Sep24Transaction } from "./sep24.ts";
-import { dataDir } from "./store.ts";
+import { approvedLedger } from "./financial.ts";
+import { isStellarAmount } from "./sep24.ts";
+import { atomicWriteJson, createLock, dataDir, loadStore, withFileLock } from "./store.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MOCK ANCHOR. This is not a real anchor and moves no real money.
@@ -125,11 +127,12 @@ export function submitInteractive(
   if (!tx) throw new Error("Unknown transaction");
   if (tx.status !== "incomplete") throw new Error(`Form already submitted (status ${tx.status})`);
   const amount = Number(input.amount);
-  if (!Number.isFinite(amount) || amount < MOCK_MIN || amount > MOCK_MAX) {
+  if (!isStellarAmount(input.amount) || !Number.isFinite(amount) || amount < MOCK_MIN || amount > MOCK_MAX) {
     throw new Error(`Amount must be between ${MOCK_MIN} and ${MOCK_MAX} USDC`);
   }
   if (!MOMO_NETWORKS.includes(input.momoNetwork as (typeof MOMO_NETWORKS)[number])) throw new Error("Pick a mobile money network");
-  Object.assign(tx, mockQuote(String(Number(input.amount)), ghsPerUsdc));
+  if (tx.amount_in && compareXlm(input.amount, tx.amount_in) !== 0) throw new Error("Amount differs from requested withdrawal.");
+  Object.assign(tx, mockQuote(input.amount, ghsPerUsdc));
   tx.momoNetwork = input.momoNetwork;
   tx.momoMasked = maskMsisdn(input.momoNumber);
   tx.withdraw_anchor_account = anchorAccount;
@@ -150,7 +153,7 @@ export function receivePayment(
   if (!payment.memo) return null;
   const tx = state.transactions.find((item) => item.withdraw_memo === payment.memo);
   if (!tx || tx.status !== "pending_user_transfer_start") return null;
-  if (payment.asset !== assetKey("USDC") || compareXlm(payment.amount, tx.amount_in ?? "0") !== 0) {
+  if (payment.from !== tx.account || payment.asset !== assetKey("USDC") || !isStellarAmount(payment.amount) || compareXlm(payment.amount, tx.amount_in ?? "0") !== 0) {
     tx.message = `${MOCK_LABEL}: payment ${payment.hash} had memo ${payment.memo} but wrong asset or amount; not accepted.`;
     return null;
   }
@@ -192,17 +195,17 @@ export async function loadMockAnchor(file = mockAnchorPath): Promise<MockAnchorS
 }
 
 export async function saveMockAnchor(state: MockAnchorState, file = mockAnchorPath): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  await writeFile(temp, JSON.stringify({ mock: true, note: "MOCK anchor state. Not a real anchor.", ...state }, null, 2) + "\n", "utf8");
-  await rename(temp, file);
+  await atomicWriteJson(file, { mock: true, note: "MOCK anchor state. Not a real anchor.", ...state });
 }
 
+const mockLock = createLock();
 async function withState<T>(fn: (state: MockAnchorState) => T | Promise<T>): Promise<T> {
-  const state = await loadMockAnchor();
-  const result = await fn(state);
-  await saveMockAnchor(state);
-  return result;
+  return mockLock(() => withFileLock(mockAnchorPath, async () => {
+    const state = await loadMockAnchor();
+    const result = await fn(state);
+    await saveMockAnchor(state);
+    return result;
+  }));
 }
 
 // ── HTTP-shaped handlers ────────────────────────────────────────────────────
@@ -331,6 +334,11 @@ export async function pollMockAnchor(delayMs = config.mockAnchorPayoutDelayMs): 
         const tx = await payment.transaction();
         const memo = tx.memo_type === "text" && typeof tx.memo === "string" ? tx.memo : null;
         const asset = payment.asset_type === "native" ? "XLM" : `${payment.asset_code}:${payment.asset_issuer}`;
+        const local = await loadStore();
+        const withdrawal = state.transactions.find((r) => r.withdraw_memo === memo);
+        const cashout = local.cashouts?.find((r) => r.mock && r.anchorTxId === withdrawal?.id);
+        const approved = local.financialOperations?.find((o) => o.id === cashout?.operationId);
+        if (!tx.successful || !approved || !approvedLedger(approved, payment.transaction_hash, tx.created_at)) continue;
         if (receivePayment(state, { hash: payment.transaction_hash, memo, asset, amount: payment.amount, from: payment.from })) received += 1;
       }
     }
@@ -350,7 +358,7 @@ input,select{width:100%;padding:8px;font-size:16px;margin-top:4px}button{margin-
 <p class="mock">MOCK ANCHOR — test double for a SEP-24 withdrawal. No real mobile money is sent.</p>
 <h1>Cash out USDC to mobile money</h1>
 <p>Transaction ${esc(tx.id)} · status <strong>${esc(tx.status)}</strong></p>
-${submitted ? `<p>Send <strong>${esc(tx.amount_in)} USDC</strong> to <code>${esc(tx.withdraw_anchor_account)}</code> with memo <code>${esc(tx.withdraw_memo)}</code>. You will get GHS ${esc(tx.amount_out)} (mock rate, fee ${esc(tx.amount_fee)} USDC) on ${esc(tx.momoNetwork)} ${esc(tx.momoMasked)}.</p><p>You can close this window.</p>` : `
+${submitted ? `<p>Review and approve this transaction in StallPay before sending <strong>${esc(tx.amount_in)} USDC</strong> to <code>${esc(tx.withdraw_anchor_account)}</code> with memo <code>${esc(tx.withdraw_memo)}</code>. You will get GHS ${esc(tx.amount_out)} (mock rate, fee ${esc(tx.amount_fee)} USDC) on ${esc(tx.momoNetwork)} ${esc(tx.momoMasked)}.</p><p>You can close this window.</p>` : `
 <form id="f"><input type="hidden" name="id" value="${esc(tx.id)}">
 <label>Amount (USDC)<input name="amount" value="${esc(tx.amount_in ?? "")}" inputmode="decimal"></label>
 <label>Network<select name="momoNetwork">${MOMO_NETWORKS.map((n) => `<option>${n}</option>`).join("")}</select></label>

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { Horizon, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
-import { assetLabel } from "./assets.ts";
+import { Horizon } from "@stellar/stellar-sdk";
+import { assetKey, assetLabel } from "./assets.ts";
 import { config } from "./config.ts";
 import { anchorFor, type AnchorChoice } from "./cashoutProvider.ts";
 export { anchorFor, type AnchorChoice } from "./cashoutProvider.ts";
@@ -17,6 +17,9 @@ import {
 } from "./sep24.ts";
 import { horizon, loadSequenceNumber, merchantKeypair } from "./stellar.ts";
 import { loadStore, updateStore } from "./store.ts";
+import { compareXlm } from "./catalogue.ts";
+import { approvedLedger, digest, financialOps, release, transactionTerms, transition, validRequestKey } from "./financial.ts";
+import { loadMockAnchor, mockAnchorKeypair } from "./mockAnchor.ts";
 import { USDC_TESTNET_ISSUER } from "./assets.ts";
 import type { CashoutRecord, ProofRecord } from "./types.ts";
 
@@ -61,46 +64,96 @@ export function proofFromCashoutStatus(record: CashoutRecord, t: Sep24Transactio
   };
 }
 
-export async function startCashout(input: { anchor: AnchorChoice; amount: string }): Promise<CashoutRecord> {
+export async function startCashout(input: { anchor: AnchorChoice; amount: string; idempotencyKey: string }, deps: { provider?: typeof anchorFor } = {}): Promise<CashoutRecord> {
   if (!isStellarAmount(input.amount)) throw new Error("Enter a positive USDC amount with up to seven decimal places.");
-  const { endpoints, fetchImpl } = await anchorFor(input.anchor);
+  if (input.anchor === "seevcash") throw new Error("SeevCash disabled pending verified Testnet support.");
+  const key = validRequestKey(input.idempotencyKey);
   const merchant = merchantKeypair();
-  const token = await sep10Token(endpoints, merchant, config.networkPassphrase, fetchImpl);
-  const started = await startInteractiveWithdraw(
-    endpoints,
-    token,
-    { asset_code: "USDC", asset_issuer: USDC_TESTNET_ISSUER, account: merchant.publicKey(), amount: input.amount },
-    fetchImpl,
-  );
-  const t = await getSep24Transaction(endpoints, token, started.id, fetchImpl);
-  const now = new Date().toISOString();
-  const record: CashoutRecord = {
-    id: randomUUID(),
-    anchor: endpoints.name,
-    mock: endpoints.mock,
-    anchorTxId: started.id,
-    account: merchant.publicKey(),
-    amountRequested: input.amount,
-    interactiveUrl: started.url,
-    status: cashoutStatus(t, false),
-    history: [{ status: cashoutStatus(t, false), at: now, note: endpoints.mock ? "MOCK anchor: withdrawal started" : "withdrawal started" }],
-    transaction: t as unknown as Record<string, unknown>,
-    paymentPlan: null,
-    memoCheck: null,
-    token,
-    createdAt: now,
-    updatedAt: now,
-  };
+  const fingerprint = digest({ anchor: input.anchor, account: merchant.publicKey(), amount: canonicalAmount(input.amount) });
+  let replay: CashoutRecord | undefined;
+  const operationId = randomUUID();
   await updateStore((store) => {
-    store.cashouts = [...(store.cashouts ?? []), record];
+    const existing = financialOps(store).find((op) => op.kind === "withdrawal" && op.requestKey === key);
+    if (existing) {
+      if (existing.requestFingerprint !== fingerprint) throw new Error("Idempotency-Key conflicts with another request.");
+      replay = store.cashouts?.find((record) => record.operationId === existing.id);
+      if (!replay) throw new Error("Withdrawal request already reserved or outcome unknown. Do not repeat with a new key.");
+      return;
+    }
+    financialOps(store).push({ id: operationId, kind: "withdrawal", requestKey: key,
+      requestFingerprint: fingerprint, state: "starting", history: [{ state: "starting", at: new Date().toISOString(), detail: "Reserved before provider request." }] });
   });
-  await recordTransactionProof(proofFromCashoutStatus(record, { ...t, status: record.status === "unknown_settlement" ? "pending_anchor" : t.status, stellar_transaction_id: null }, now));
-  return record;
+  if (replay) return replay;
+  try {
+    const { endpoints, fetchImpl } = await (deps.provider ?? anchorFor)(input.anchor);
+    const token = await sep10Token(endpoints, merchant, config.networkPassphrase, fetchImpl);
+    const started = await startInteractiveWithdraw(endpoints, token,
+      { asset_code: "USDC", asset_issuer: USDC_TESTNET_ISSUER, account: merchant.publicKey(), amount: input.amount }, fetchImpl);
+    const now = new Date().toISOString();
+    // Persist the provider id immediately, before any further call can fail.
+    const record: CashoutRecord = {
+      id: randomUUID(), operationId, anchor: endpoints.name, mock: endpoints.mock,
+      anchorTxId: started.id, account: merchant.publicKey(), amountRequested: input.amount,
+      interactiveUrl: started.url, status: "incomplete", history: [{ status: "incomplete", at: now, note: "Withdrawal started." }],
+      transaction: null, paymentPlan: null, memoCheck: null, token, createdAt: now, updatedAt: now,
+    };
+    await updateStore((store) => {
+      if (store.cashouts?.some((r) => r.anchor === record.anchor && r.anchorTxId === started.id)) throw new Error("Duplicate provider transaction ID.");
+      store.cashouts = [...(store.cashouts ?? []), record];
+      const op = financialOps(store).find((o) => o.id === operationId)!;
+      op.resourceId = record.id;
+      transition(op, "started", "Provider transaction id persisted.");
+    });
+    await recordTransactionProof(proofFromCashoutStatus(record, { id: started.id, kind: "withdrawal", status: "incomplete", amount_in: input.amount }, now));
+    return record;
+  } catch (error) {
+    await updateStore((store) => {
+      const op = financialOps(store).find((o) => o.id === operationId)!;
+      if (op.state === "starting") transition(op, "unknown", "Provider start outcome uncertain; no automatic retry.");
+    });
+    throw error;
+  }
 }
 
-export function cashoutStatus(t: Sep24Transaction, validated: boolean): string {
+function canonicalAmount(amount: string): string {
+  const [whole, frac = ""] = amount.split(".");
+  return whole + "." + frac.padEnd(7, "0");
+}
+function quoteSnapshot(t: Sep24Transaction): Record<string, unknown> {
+  const raw = t as unknown as Record<string, unknown>;
+  return Object.fromEntries(["amount_in", "amount_in_asset", "amount_fee", "amount_out", "amount_out_asset", "withdraw_anchor_account",
+    "withdraw_memo", "withdraw_memo_type", "momo_network", "momo_number_masked"].map((key) => [key, raw[key] ?? null]));
+}
+function validateQuote(record: CashoutRecord, t: Sep24Transaction): void {
+  if (!t.amount_in || !isStellarAmount(t.amount_in) || compareXlm(t.amount_in, record.amountRequested) !== 0) {
+    throw new Error("Provider amount differs from requested withdrawal.");
+  }
+  if (t.amount_in_asset && t.amount_in_asset !== `stellar:${assetKey("USDC")}` && t.amount_in_asset !== assetKey("USDC")) throw new Error("Provider requested a different asset.");
+  if (t.from && t.from !== record.account) throw new Error("Provider reported a different sender.");
+  if (t.withdraw_memo_type && !["text", "id", "hash"].includes(t.withdraw_memo_type)) throw new Error("Unsupported provider memo type.");
+  if (record.mock && t.withdraw_anchor_account !== mockAnchorKeypair().publicKey()) throw new Error("Mock anchor recipient mismatch.");
+}
+function cashoutTerms(record: CashoutRecord) {
+  const p = record.paymentPlan;
+  if (!p || !record.approvedQuote) throw new Error("No reviewed payment plan.");
+  return transactionTerms({ xdr: p.xdr, source: record.account, recipient: p.destination, amount: p.amount,
+    asset: "USDC", memo: p.memo, memoType: p.memoType, scope: record.id, quote: record.approvedQuote });
+}
+export async function approveCashout(id: string, revision: string, now = new Date()): Promise<CashoutRecord> {
+  const next = await updateStore((store) => {
+    const record = store.cashouts?.find((r) => r.id === id);
+    const op = financialOps(store).find((o) => o.id === record?.operationId);
+    if (!record || !op || record.status !== "pending_user_transfer_start") throw new Error("Withdrawal is not ready for approval.");
+    const terms = cashoutTerms(record);
+    release(op, terms, revision, now);
+    record.updatedAt = now.toISOString();
+  });
+  return next.cashouts!.find((r) => r.id === id)!;
+}
+
+export function cashoutStatus(t: Sep24Transaction, validated: boolean, independentPayoutEvidence = false): string {
   if (t.status !== "completed") return t.status;
-  return validated && typeof t.external_transaction_id === "string" && t.external_transaction_id.trim()
+  return validated && independentPayoutEvidence && typeof t.external_transaction_id === "string" && t.external_transaction_id.trim()
     ? "completed" : "unknown_settlement";
 }
 
@@ -114,7 +167,7 @@ async function onChainUsdcPayment(hash: string, to: string, account: string) {
     const p = op as Horizon.ServerApi.PaymentOperationRecord;
     if (p.to !== to || p.from !== account) continue;
     const asset = p.asset_type === "native" ? "XLM" : `${p.asset_code}:${p.asset_issuer}`;
-    return { memo, memoType: tx.memo_type ?? null, to: p.to, asset, amount: p.amount };
+    return { memo, memoType: tx.memo_type ?? null, to: p.to, asset, amount: p.amount, closedAt: tx.created_at };
   }
   return null;
 }
@@ -122,75 +175,129 @@ async function onChainUsdcPayment(hash: string, to: string, account: string) {
 // Pull the anchor's status (as a SEP-24 wallet would), log each new status as
 // a proof row, prepare the unsigned payment when the anchor waits for funds,
 // and check the memo once the anchor names the stellar_transaction_id.
-export async function refreshCashout(id: string): Promise<CashoutRecord> {
+export async function refreshCashout(id: string, deps: {
+  provider?: typeof anchorFor; sequence?: typeof loadSequenceNumber; ledger?: typeof onChainUsdcPayment;
+  mockEvidence?: typeof loadMockAnchor; now?: () => Date;
+} = {}): Promise<CashoutRecord> {
   const store = await loadStore();
   const record = (store.cashouts ?? []).find((item) => item.id === id);
   if (!record) throw new Error("Cash-out not found");
-  if (record.status === "completed" && record.settlementVerifiedAt) return record;
+  const op = financialOps(store).find((o) => o.id === record.operationId);
+  if (verifiedCompletion(record, op)) return record;
   const provider = record.mock ? "mock" : record.anchor === "testanchor.stellar.org" ? "testanchor" : "seevcash";
-  const { endpoints, fetchImpl } = await anchorFor(provider);
+  const { endpoints, fetchImpl } = await (deps.provider ?? anchorFor)(provider);
   const t = await getSep24Transaction(endpoints, record.token, record.anchorTxId, fetchImpl);
-  const now = new Date().toISOString();
-
+  const date = (deps.now ?? (() => new Date()))();
+  const now = date.toISOString();
   let paymentPlan = record.paymentPlan ?? null;
-  if (t.status === "pending_user_transfer_start" && !paymentPlan) {
-    paymentPlan = buildWithdrawPayment({
-      transaction: t,
-      sourcePublicKey: record.account,
-      sequence: await loadSequenceNumber(record.account),
-      networkPassphrase: config.networkPassphrase,
-    });
-  }
+  let quote = record.approvedQuote;
+  let problems: string[] = [];
+  let terms = op?.terms;
   let memoCheck = record.memoCheck ?? null;
-  if (t.stellar_transaction_id || t.status === "completed") {
-    const hash = t.stellar_transaction_id ?? "";
-    const expected = paymentPlan && TransactionBuilder.fromXDR(paymentPlan.xdr, Networks.TESTNET).hash().toString("hex");
-    const problems = !expected || hash !== expected
-      ? ["Provider hash does not match the original unsigned payment plan."]
-      : checkAnchorPayment(
-        { ...t, withdraw_anchor_account: paymentPlan!.destination, withdraw_memo: paymentPlan!.memo,
-          withdraw_memo_type: paymentPlan!.memoType as Sep24Transaction["withdraw_memo_type"], amount_in: paymentPlan!.amount },
-        await onChainUsdcPayment(hash, paymentPlan!.destination, record.account).catch(() => null),
-      );
-    if (record.memoCheck?.ok && record.transaction?.stellar_transaction_id !== hash) {
-      problems.push("Provider transaction hash changed after ledger verification.");
-    }
-    memoCheck = { ok: problems.length === 0, problems, checkedAt: now };
+  let ledgerVerified = false;
+  let payoutVerified = false;
+  const hash = t.stellar_transaction_id ?? "";
+  // Provider data can inform a draft, but cannot revise a previously reviewed
+  // envelope, nor can it substitute for an approval or ledger evidence.
+  if (t.status === "pending_user_transfer_start" || paymentPlan || hash || t.status === "completed") {
+    try {
+      validateQuote(record, t);
+      if (quote && digest(quote) !== digest(quoteSnapshot(t))) throw new Error("Provider changed the reviewed withdrawal terms.");
+      if (!paymentPlan && t.status === "pending_user_transfer_start" && !hash) {
+        paymentPlan = buildWithdrawPayment({ transaction: t, sourcePublicKey: record.account,
+          sequence: await (deps.sequence ?? loadSequenceNumber)(record.account), networkPassphrase: config.networkPassphrase });
+        quote = quoteSnapshot(t);
+        terms = cashoutTerms({ ...record, paymentPlan, approvedQuote: quote });
+      }
+    } catch (error) { problems.push(error instanceof Error ? error.message : "Invalid provider terms."); }
   }
-
-  const status = cashoutStatus(t, memoCheck?.ok === true);
-  const changed = status !== record.status;
+  if (hash || t.status === "completed") {
+    if (!op?.authorization || !op.terms || !paymentPlan || hash !== op.terms.hash) problems.push("Provider hash does not match an approved, released payment.");
+    else if (!problems.length) {
+      const payment = await (deps.ledger ?? onChainUsdcPayment)(hash, paymentPlan.destination, record.account).catch(() => null);
+      problems.push(...checkAnchorPayment({ ...t, withdraw_anchor_account: paymentPlan.destination,
+        withdraw_memo: paymentPlan.memo, withdraw_memo_type: paymentPlan.memoType as Sep24Transaction["withdraw_memo_type"],
+        amount_in: paymentPlan.amount }, payment));
+      if (!payment || !approvedLedger(op, hash, payment.closedAt)) problems.push("Ledger payment absent or outside authorization time bounds.");
+      ledgerVerified = !problems.length;
+    }
+    memoCheck = { ok: ledgerVerified, problems: [...problems], checkedAt: now };
+  }
+  if (t.status === "completed" && ledgerVerified && typeof t.external_transaction_id === "string" && t.external_transaction_id.trim()) {
+    // Only the in-process simulator provides independent settlement evidence.
+    // External provider status/reference is an assertion, not proof of payout.
+    if (record.mock) {
+      const evidence = (await (deps.mockEvidence ?? loadMockAnchor)()).transactions.find((x) => x.id === record.anchorTxId);
+      payoutVerified = !!evidence && evidence.account === record.account && evidence.status === "completed" &&
+        evidence.stellar_transaction_id === hash && evidence.external_transaction_id === t.external_transaction_id &&
+        digest(quoteSnapshot(publicMockEvidence(evidence))) === digest(quote);
+    }
+    if (!payoutVerified) problems.push("Provider reported completion; independent payout evidence is absent.");
+  }
+  let status: string = t.status;
+  if (problems.length || (!ledgerVerified && (hash || ["pending_anchor", "pending_external", "completed", "refunded"].includes(t.status))) ||
+      (t.status === "completed" && !payoutVerified) || t.status === "refunded") status = "unknown_settlement";
+  if (op?.authorization && !ledgerVerified && TERMINAL_STATUSES.includes(t.status)) status = "unknown_settlement";
+  if (op?.state === "funded" && !ledgerVerified) status = "unknown_settlement";
+  if (op?.authorization && paymentPlan && date.getTime() >= Date.parse(op.authorization.expiresAt) && !ledgerVerified) status = "unknown_settlement";
+  if (problems.length) memoCheck = { ok: false, checkedAt: now, problems };
   let applied = false;
   const next = await updateStore((s) => {
-    const r = (s.cashouts ?? []).find((item) => item.id === id)!;
-    // Discard an in-flight refresh if another request advanced the record.
+    const r = s.cashouts?.find((item) => item.id === id)!;
     if (JSON.stringify(r) !== JSON.stringify(record)) return;
-    if (r.memoCheck?.ok && r.transaction?.stellar_transaction_id !== t.stellar_transaction_id) return;
+    let current = financialOps(s).find((o) => o.id === r.operationId);
+    // Legacy records have no approval; do not grant one retroactively.
+    if (!current) { r.status = "unknown_settlement"; r.updatedAt = now; return; }
+    if (payoutVerified && financialOps(s).some((o) => o.id !== current!.id && o.payoutReference === t.external_transaction_id)) {
+      status = "unknown_settlement"; payoutVerified = false;
+      memoCheck = { ok: false, checkedAt: now, problems: ["Provider payout reference already assigned."] };
+    }
+    if (ledgerVerified && financialOps(s).some((o) => o.id !== current!.id && o.ledgerHash === hash)) {
+      status = "unknown_settlement"; ledgerVerified = false; payoutVerified = false;
+      memoCheck = { ok: false, checkedAt: now, problems: ["Ledger transaction already assigned."] };
+    }
     applied = true;
     r.transaction = t as unknown as Record<string, unknown>;
     r.paymentPlan = paymentPlan;
+    r.approvedQuote = quote;
+    if (terms && !current.terms) current.terms = terms;
+    if (ledgerVerified) {
+      current.ledgerHash = hash;
+      transition(current, "funded", "Approved transaction confirmed on ledger.", date);
+    }
+    if (status === "completed" && payoutVerified) {
+      current.payoutReference = t.external_transaction_id!;
+      transition(current, "completed", "Simulated payout independently reconciled.", date);
+    } else if (status === "unknown_settlement") transition(current, "unknown", problems.join(" ") || "Settlement not verified.", date);
+    else if (!current.authorization && terms && current.state !== "review") transition(current, "review", "Exact unsigned transaction pending seller approval.", date);
     r.memoCheck = memoCheck;
     r.settlementVerifiedAt = status === "completed" ? now : undefined;
-    if (changed) {
+    if (status !== r.status) {
       r.status = status;
-      r.history.push({ status, at: now, stellarTxId: memoCheck?.ok ? t.stellar_transaction_id ?? null : null });
+      r.history.push({ status, at: now, stellarTxId: ledgerVerified ? hash : null });
     }
     r.updatedAt = now;
   });
-  const updated = (next.cashouts ?? []).find((item) => item.id === id)!;
-  if (applied && changed) {
-    await recordTransactionProof(proofFromCashoutStatus(updated, {
-      ...t,
+  const updated = next.cashouts!.find((item) => item.id === id)!;
+  if (applied && updated.status !== record.status) {
+    await recordTransactionProof(proofFromCashoutStatus(updated, { ...t,
+      amount_in: updated.paymentPlan?.amount ?? updated.amountRequested,
+      withdraw_anchor_account: updated.paymentPlan?.destination ?? null,
+      withdraw_memo: updated.paymentPlan?.memo ?? null,
       status: status === "unknown_settlement" ? "pending_anchor" : t.status,
-      stellar_transaction_id: memoCheck?.ok ? t.stellar_transaction_id : null,
+      external_transaction_id: payoutVerified ? t.external_transaction_id : null,
+      stellar_transaction_id: ledgerVerified ? hash : null,
     }, now));
   }
   return updated;
 }
+function publicMockEvidence(evidence: import("./mockAnchor.ts").MockAnchorTx): Sep24Transaction {
+  return { ...evidence, momo_network: evidence.momoNetwork, momo_number_masked: evidence.momoMasked } as Sep24Transaction;
+}
 
 export async function refreshOpenCashouts(): Promise<number> {
   const store = await loadStore();
-  const open = (store.cashouts ?? []).filter((item) => !TERMINAL_STATUSES.includes(item.status as never) || (item.status === "completed" && !item.settlementVerifiedAt));
+  const open = (store.cashouts ?? []).filter((item) => !TERMINAL_STATUSES.includes(item.status as never) || (item.status === "completed" && !verifiedCompletion(item, store.financialOperations?.find((o) => o.id === item.operationId))));
   let refreshed = 0;
   for (const record of open) {
     try {
@@ -203,9 +310,11 @@ export async function refreshOpenCashouts(): Promise<number> {
   return refreshed;
 }
 
-export function publicCashout(record: CashoutRecord) {
-  const { token: _token, transaction, ...rest } = record;
-  const status = record.status === "completed" && !record.settlementVerifiedAt ? "unknown_settlement" : record.status;
+export function publicCashout(record: CashoutRecord, operations: import("./financial.ts").FinancialOperation[] = []) {
+  const { token: _token, transaction, approvedQuote, paymentPlan, ...rest } = record;
+  const op = operations.find((o) => o.id === record.operationId);
+  const released = !!op?.authorization && !!op.terms && op.authorization.revision === op.terms.revision && record.status === "pending_user_transfer_start" && Date.now() < Date.parse(op.authorization.expiresAt);
+  const status = record.status === "completed" && !verifiedCompletion(record, op) ? "unknown_settlement" : record.status;
   // Wallet-facing UI requires these display fields, not arbitrary provider
   // payloads, customer data, callback links, or provider auth credentials.
   const fields = ["amount_in", "amount_fee", "amount_out", "amount_out_asset", "withdraw_memo", "withdraw_memo_type"];
@@ -214,8 +323,40 @@ export function publicCashout(record: CashoutRecord) {
   return {
     ...rest,
     status,
-    interactiveUrl: status === "incomplete" ? record.interactiveUrl : "",
-    transaction: transaction ? Object.fromEntries(fields.flatMap((k) =>
-      typeof transaction[k] === "string" ? [[k, transaction[k]]] : [])) : null,
+    approval: op?.terms ? { revision: op.terms.revision, expiresAt: op.terms.expiresAt, state: op.state, released } : null,
+    paymentPlan: paymentPlan ? { ...paymentPlan, xdr: released ? paymentPlan.xdr : null, sep7Tx: released ? paymentPlan.sep7Tx : null } : null,
+    interactiveUrl: status === "incomplete" && safeInteractive(record) ? record.interactiveUrl : "",
+    transaction: transaction ? Object.fromEntries(fields.flatMap((k) => {
+      const v = k === "external_transaction_id" ? op?.payoutReference : approvedQuote ? approvedQuote[k] : transaction[k];
+      return typeof v === "string" ? [[k, v]] : [];
+    })) : null,
   };
+}
+
+function safeInteractive(record: CashoutRecord): boolean {
+  try {
+    const url = new URL(record.interactiveUrl);
+    if (url.username || url.password) return false;
+    return record.mock ? url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+      url.origin === new URL(config.publicUrl).origin && url.pathname.startsWith("/mock-anchor/") :
+      url.protocol === "https:" && url.hostname === "testanchor.stellar.org" && record.anchor === "testanchor.stellar.org";
+  } catch { return false; }
+}
+
+function verifiedCompletion(record: CashoutRecord, op?: import("./financial.ts").FinancialOperation): boolean {
+  return record.status === "completed" && !!record.settlementVerifiedAt && op?.state === "completed" &&
+    !!op.authorization && !!op.terms && op.authorization.revision === op.terms.revision &&
+    op.ledgerHash === op.terms.hash && !!op.payoutReference;
+}
+export function publicProof(proof: ProofRecord, store: import("./types.ts").StoreData): ProofRecord {
+  if (proof.kind === "payout" && proof.status === "refund_sent") {
+    const op = store.financialOperations?.find((o) => o.kind === "refund" && o.state === "completed" && o.ledgerHash === proof.txHash && o.ledgerOperationId === proof.operationId);
+    if (!op?.authorization || op.terms?.revision !== op.authorization.revision || op.terms?.hash !== proof.txHash)
+      return { ...proof, status: "refund_unreconciled", detail: "Historical refund lacks exact approval evidence." };
+  }
+  if (proof.kind !== "cashout" || proof.status !== "completed") return proof;
+  const record = store.cashouts?.find((r) => r.anchorTxId === proof.anchorTxId);
+  const op = store.financialOperations?.find((o) => o.id === record?.operationId);
+  return record && verifiedCompletion(record, op) && proof.txHash === op?.ledgerHash ? proof :
+    { ...proof, status: "unknown_settlement", detail: "Historical provider completion lacks exact approval and independent payout evidence." };
 }

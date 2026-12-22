@@ -1,9 +1,9 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { assetLabel } from "./assets.ts";
 import type { MatchInput } from "./matcher.ts";
 import { explorerTxUrl } from "./stellar.ts";
-import { dataDir } from "./store.ts";
+import { atomicWriteJson, dataDir, withFileLock } from "./store.ts";
 import type { AgentProposal, IncomingPayment, Invoice, ProofRecord } from "./types.ts";
 
 // Payment proof log. Horizon and Stellar RPC only keep recent history
@@ -71,10 +71,11 @@ export function proofFromPayout(
     amount: payout.amount,
     from: payout.from,
     to: payout.to,
-    status: invoice ? "refund_sent" : "sent",
-    detail: invoice ? `Refund for invoice memo ${invoice.memo}.` : null,
+    status: invoice ? (invoice.refundPaymentIds?.includes(payout.id) ? "refund_sent" : "refund_unreconciled") : "sent",
+    detail: invoice ? (invoice.refundPaymentIds?.includes(payout.id) ? `Refund for invoice memo ${invoice.memo}.` : "Outgoing payment not reconciled to exact approval.") : null,
     invoiceId: invoice?.id ?? existing?.invoiceId ?? null,
     invoiceMemo: invoice?.memo ?? existing?.invoiceMemo ?? null,
+    muxedId: payout.toMuxedId ?? existing?.muxedId ?? null,
     proposalId:
       proposals.find((item) => item.refundProofId === `payout:${payout.id}`)?.id ?? existing?.proposalId ?? null,
     feeAccount: payout.feeAccount ?? existing?.feeAccount ?? null,
@@ -165,10 +166,12 @@ export function proofFromTransaction(input: {
 }
 
 export async function recordTransactionProof(proof: ProofRecord, file = proofsPath): Promise<void> {
-  const proofs = await loadProofs(file);
-  if (proofs.some((item) => item.id === proof.id)) return;
-  proofs.push(proof);
-  await saveProofs(proofs, file);
+  await withFileLock(file, async () => {
+    const proofs = await loadProofs(file);
+    if (proofs.some((item) => item.id === proof.id)) return;
+    proofs.push(proof);
+    await saveProofs(proofs, file);
+  });
 }
 
 export async function loadProofs(file = proofsPath): Promise<ProofRecord[]> {
@@ -182,20 +185,19 @@ export async function loadProofs(file = proofsPath): Promise<ProofRecord[]> {
 }
 
 export async function saveProofs(proofs: ProofRecord[], file = proofsPath): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  await writeFile(temp, JSON.stringify({ network: "testnet", proofs }, null, 2) + "\n", "utf8");
-  await rename(temp, file);
+  await atomicWriteJson(file, { network: "testnet", proofs });
 }
 
 export async function recordProofs(
   input: { payments?: IncomingPayment[]; payouts?: MatchInput[]; invoices: Invoice[]; proposals?: AgentProposal[] },
   file = proofsPath,
 ): Promise<{ added: number; updated: number; total: number }> {
-  const existing = await loadProofs(file);
-  const merged = mergeProofs(existing, input);
-  if (merged.added > 0 || merged.updated > 0) await saveProofs(merged.proofs, file);
-  return { added: merged.added, updated: merged.updated, total: merged.proofs.length };
+  return withFileLock(file, async () => {
+    const existing = await loadProofs(file);
+    const merged = mergeProofs(existing, input);
+    if (merged.added > 0 || merged.updated > 0) await saveProofs(merged.proofs, file);
+    return { added: merged.added, updated: merged.updated, total: merged.proofs.length };
+  });
 }
 
 // Older payments were stored before StallPay kept the ledger number. Look it
@@ -205,6 +207,7 @@ export async function fillMissingLedgers(
   file = proofsPath,
   limit = 20,
 ): Promise<number> {
+  return withFileLock(file, async () => {
   const proofs = await loadProofs(file);
   const missing = proofs.filter((proof) => proof.ledger == null).slice(0, limit);
   if (missing.length === 0) return 0;
@@ -227,4 +230,5 @@ export async function fillMissingLedgers(
   }
   if (filled > 0) await saveProofs(proofs, file);
   return filled;
+  });
 }

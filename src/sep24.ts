@@ -139,7 +139,8 @@ export async function startInteractiveWithdraw(
   }
   const interactive = new URL(json.url);
   const expected = new URL(anchor.transferServerSep24);
-  if (interactive.origin !== expected.origin || interactive.username || interactive.password) {
+  const safeProtocol = anchor.mock ? ["localhost", "127.0.0.1", "[::1]"].includes(interactive.hostname) && interactive.protocol === "http:" : interactive.protocol === "https:";
+  if (!safeProtocol || interactive.origin !== expected.origin || interactive.username || interactive.password) {
     throw new Error("Anchor returned an unexpected interactive URL.");
   }
   return { type: json.type, url: json.url, id: json.id };

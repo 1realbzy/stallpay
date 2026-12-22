@@ -104,7 +104,7 @@ describe("payment proof log", () => {
       invoices: [paid],
     });
     assert.equal(proofs[0].kind, "payout");
-    assert.equal(proofs[0].status, "refund_sent");
+    assert.equal(proofs[0].status, "refund_unreconciled");
     assert.equal(proofs[0].invoiceMemo, "SP-PROOF234");
   });
 

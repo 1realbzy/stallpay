@@ -19,7 +19,7 @@ import {
 import { ROOT_DIR } from "./config.ts";
 import { loadProofs, proofsPath } from "./proofs.ts";
 import { parseAnchorChoice } from "./cashoutProvider.ts";
-import { publicCashout, refreshCashout, refreshOpenCashouts, startCashout } from "./cashout.ts";
+import { approveCashout, publicCashout, publicProof, refreshCashout, refreshOpenCashouts, startCashout } from "./cashout.ts";
 import { handleMockAnchor, pollMockAnchor } from "./mockAnchor.ts";
 import { loadStore } from "./store.ts";
 import { explorerTxUrl, submitFeeBumpedPayment } from "./stellar.ts";
@@ -73,7 +73,7 @@ app.all("/mock-anchor/*splat", async (req, res) => {
 app.get("/api/cashouts", async (_req, res) => {
   try {
     const store = await loadStore();
-    res.json({ cashouts: [...(store.cashouts ?? [])].reverse().map(publicCashout) });
+    res.json({ cashouts: [...(store.cashouts ?? [])].reverse().map((r) => publicCashout(r, store.financialOperations)) });
   } catch (error) {
     res.status(500).json({ error: messageOf(error) });
   }
@@ -82,8 +82,8 @@ app.get("/api/cashouts", async (_req, res) => {
 app.post("/api/cashouts", async (req, res) => {
   try {
     const anchor = parseAnchorChoice(req.body?.anchor);
-    const record = await startCashout({ anchor, amount: String(req.body?.amount ?? "") });
-    res.status(201).json({ cashout: publicCashout(record) });
+    const record = await startCashout({ anchor, amount: String(req.body?.amount ?? ""), idempotencyKey: String(req.header("Idempotency-Key") ?? "") });
+    res.status(201).json({ cashout: publicCashout(record, (await loadStore()).financialOperations) });
   } catch (error) {
     res.status(400).json({ error: messageOf(error) });
   }
@@ -92,17 +92,26 @@ app.post("/api/cashouts", async (req, res) => {
 app.post("/api/cashouts/:id/refresh", async (req, res) => {
   try {
     await pollMockAnchor();
-    res.json({ cashout: publicCashout(await refreshCashout(req.params.id)) });
+    const record = await refreshCashout(req.params.id);
+    res.json({ cashout: publicCashout(record, (await loadStore()).financialOperations) });
   } catch (error) {
     res.status(400).json({ error: messageOf(error) });
   }
+});
+
+app.post("/api/cashouts/:id/approve", async (req, res) => {
+  try {
+    const record = await approveCashout(req.params.id, String(req.body?.revision ?? ""));
+    res.json({ cashout: publicCashout(record, (await loadStore()).financialOperations) });
+  } catch (error) { res.status(400).json({ error: messageOf(error) }); }
 });
 
 // Payment proof log: every payment StallPay has seen, newest first.
 // Kept in data/proofs.json because Horizon/RPC history does not last forever.
 app.get("/api/proofs", async (_req, res) => {
   try {
-    const proofs = (await loadProofs()).reverse();
+    const store = await loadStore();
+    const proofs = (await loadProofs()).reverse().map((p) => publicProof(p, store));
     res.json({
       network: "testnet",
       count: proofs.length,
@@ -198,6 +207,7 @@ app.post("/api/agent/proposals/:id/approve", async (req, res) => {
   try {
     const proposal = await approveProposal(req.params.id, {
       chosenInvoiceId: req.body?.chosenInvoiceId ? String(req.body.chosenInvoiceId) : undefined,
+      revision: req.body?.revision ? String(req.body.revision) : undefined,
     });
     let followUp = null;
     if (proposal.type === "suggest_match") {

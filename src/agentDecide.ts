@@ -177,7 +177,7 @@ function decideOverpaid(observation: AgentObservation): AgentDecision {
   // After a partial refund the remaining excess gets a fresh proposal.
   const refundedPart = invoice.refundedXlm && invoice.refundedXlm !== "0" ? `:${invoice.refundedXlm}` : "";
   const fingerprint = `propose_refund:${invoice.id}:${invoice.paidXlm}${refundedPart}`;
-  if (hasOpenProposal(observation.proposals, fingerprint)) {
+  if (hasOpenProposal(observation.proposals, fingerprint) || observation.proposals.some((p) => p.invoiceId === invoice.id && p.type === "propose_refund" && p.status === "approved")) {
     return noop(observation, "A refund proposal for this overpayment is already waiting for the seller.", fingerprint);
   }
   const balances = invoiceBalances(invoice, observation.ghsPerXlm);

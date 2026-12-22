@@ -262,6 +262,7 @@ async function mapPayment(
     const transaction = (payment as Horizon.ServerApi.PaymentOperationRecord).transaction
       ? await payment.transaction()
       : await horizon().transactions().transaction(payment.transaction_hash).call();
+    if (!transaction.successful) return null;
     if (transaction.memo_type === "text" && typeof transaction.memo === "string") {
       memo = transaction.memo;
     }
@@ -269,7 +270,7 @@ async function mapPayment(
     ledger = typeof ledgerAttr === "number" ? ledgerAttr : null;
     feeAccount = typeof transaction.fee_account === "string" ? transaction.fee_account : null;
   } catch {
-    memo = null;
+    throw new Error("Unable to verify ledger transaction; cursor not advanced.");
   }
 
   return {
@@ -313,6 +314,7 @@ export function buildUnsignedRefund(options: {
 }): RefundPlan {
   const asset = options.asset ?? "XLM";
   const passphrase = options.networkPassphrase || config.networkPassphrase || Networks.TESTNET;
+  if (passphrase !== Networks.TESTNET) throw new Error("Refund requires Stellar Testnet.");
   const account = new Account(options.sourcePublicKey, options.sequence);
   const tx = new TransactionBuilder(account, {
     fee: "100000",

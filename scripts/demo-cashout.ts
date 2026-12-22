@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
+import { loadStore } from "../src/store.ts";
 import { Keypair, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
 import { config, requireSecrets } from "../src/config.ts";
-import { refreshCashout, startCashout, type AnchorChoice } from "../src/cashout.ts";
+import { approveCashout, refreshCashout, startCashout, type AnchorChoice } from "../src/cashout.ts";
 import { mockAnchorFetch, pollMockAnchor } from "../src/mockAnchor.ts";
 import { loadProofs } from "../src/proofs.ts";
 import { explorerTxUrl, horizon, loadBalances, merchantKeypair } from "../src/stellar.ts";
@@ -18,7 +20,7 @@ const merchant = merchantKeypair().publicKey();
 console.log(`Merchant ${merchant}: ${(await loadBalances(merchant)).usdc} USDC`);
 console.log(anchor === "mock" ? "Anchor: MOCK (StallPay test double). No real mobile money moves." : "Anchor: testanchor.stellar.org (SDF test anchor)");
 
-let record = await startCashout({ anchor, amount });
+let record = await startCashout({ anchor, amount, idempotencyKey: randomUUID() });
 console.log(`1. SEP-10 done, withdraw started: ${record.anchorTxId} (${record.status})`);
 console.log(`   Interactive URL: ${record.interactiveUrl.split("&token=")[0]}`);
 
@@ -41,6 +43,10 @@ const t = record.transaction as Record<string, string>;
 console.log(`3. Anchor waits for funds: ${t.amount_in} USDC to ${t.withdraw_anchor_account} memo ${t.withdraw_memo} (${t.withdraw_memo_type}); fee ${t.amount_fee}; out ${t.amount_out} ${t.amount_out_asset}`);
 console.log(`   StallPay prepared the unsigned payment (SEP-7 tx link ready).`);
 
+// TEST ONLY: explicit approval of the exact reviewed transaction.
+const op = (await loadStore()).financialOperations?.find((o) => o.id === record.operationId);
+if (!op?.terms || !process.argv.includes("--approve-test-transaction")) throw new Error("Review the terms, then use the app approval workflow. Automatically signing requires --approve-test-transaction in this Testnet-only demo.");
+record = await approveCashout(record.id, op.terms.revision);
 // TEST ONLY: stand in for the seller's wallet.
 const tx = TransactionBuilder.fromXDR(record.paymentPlan!.xdr, Networks.TESTNET);
 tx.sign(Keypair.fromSecret(config.merchantSecret));

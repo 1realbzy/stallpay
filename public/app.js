@@ -26,23 +26,30 @@ document.getElementById("sync-btn").addEventListener("click", () => refresh({ sy
 document.getElementById("policy-form").addEventListener("submit", savePolicy);
 document.getElementById("cashout-form").addEventListener("submit", startCashout);
 
+let cashoutBusy = false;
 async function startCashout(event) {
   event.preventDefault();
+  if (cashoutBusy) return;
+  cashoutBusy = true;
   const status = document.getElementById("cashout-status");
   status.textContent = "Signing in to the anchor (SEP-10) and starting the withdrawal…";
   try {
+    const amount = document.getElementById("cashout-amount").value;
+    const anchor = document.getElementById("cashout-anchor").value;
+    const previous = JSON.parse(sessionStorage.getItem("stallpay-cashout-request") || "null");
+    const request = previous?.amount === amount && previous?.anchor === anchor ? previous : { amount, anchor, key: crypto.randomUUID() };
+    sessionStorage.setItem("stallpay-cashout-request", JSON.stringify(request));
     const result = await api("/api/cashouts", {
       method: "POST",
-      body: JSON.stringify({
-        amount: document.getElementById("cashout-amount").value,
-        anchor: document.getElementById("cashout-anchor").value,
-      }),
+      headers: { "content-type": "application/json", "Idempotency-Key": request.key },
+      body: JSON.stringify({ amount, anchor }),
     });
+    sessionStorage.removeItem("stallpay-cashout-request");
     status.textContent = `${result.cashout.mock ? "MOCK anchor" : result.cashout.anchor}: withdrawal ${result.cashout.anchorTxId.slice(0, 8)}… started. Open the anchor form to continue.`;
     await refresh();
   } catch (error) {
     status.textContent = error.message;
-  }
+  } finally { cashoutBusy = false; }
 }
 
 function renderCashouts(cashouts) {
@@ -64,7 +71,10 @@ function renderCashouts(cashouts) {
         <p>${escapeHtml(t.amount_in || c.amountRequested)} USDC${t.amount_fee ? ` · fee ${escapeHtml(t.amount_fee)}` : ""}${t.amount_out ? ` · out ${escapeHtml(t.amount_out)} ${escapeHtml(String(t.amount_out_asset || "").replace("iso4217:", ""))}${c.mock ? " (mock rate)" : ""}` : ""}${t.momo_network ? ` · ${escapeHtml(t.momo_network)} ${escapeHtml(t.momo_number_masked || "")}${c.mock ? " (MOCK)" : ""}` : ""}</p>
         <p class="mono">Anchor tx ${escapeHtml(c.anchorTxId)}${t.withdraw_memo ? ` · memo ${escapeHtml(t.withdraw_memo)} (${escapeHtml(t.withdraw_memo_type || "text")})` : ""}</p>
         ${c.status === "incomplete" ? `<p><a href="${escapeHtml(c.interactiveUrl)}" target="_blank" rel="noreferrer">Open the anchor form${c.mock ? " (MOCK)" : ""}</a></p>` : ""}
-        ${plan && c.status === "pending_user_transfer_start" ? `<p>Send ${escapeHtml(plan.amount)} USDC to <span class="mono">${shorten(plan.destination)}</span> with memo <span class="mono">${escapeHtml(plan.memo)}</span>. Unsigned transaction for your wallet:</p><p class="sep7 mono">${escapeHtml(plan.sep7Tx)}</p>` : ""}
+        ${plan && c.status === "pending_user_transfer_start" ? `<p>Review ${escapeHtml(plan.amount)} USDC to <span class="mono">${escapeHtml(plan.destination)}</span> with memo <span class="mono">${escapeHtml(plan.memo)}</span>.</p>
+          ${c.approval ? `<p>Expires ${escapeHtml(new Date(c.approval.expiresAt).toLocaleString())}</p>` : ""}
+          ${plan.sep7Tx ? `<p>Approved transaction for your wallet:</p><p class="sep7 mono">${escapeHtml(plan.sep7Tx)}</p>` : c.approval?.state === "review" ? `<button type="button" data-cashout-approve="${escapeHtml(c.id)}" data-revision="${escapeHtml(c.approval.revision)}">Approve exact transaction</button>` : ""}
+          ` : ""}
         ${c.memoCheck ? `<p>${c.memoCheck.ok ? "Ledger check: the payment matches the original plan." : `Memo check failed: ${escapeHtml(c.memoCheck.problems.join(" "))}`}</p>` : ""}
         ${c.status === "unknown_settlement" ? `<p class="muted">Settlement is not verified. Do not send another payment. Check status again.</p>` : ""}
         ${t.external_transaction_id ? `<p>Payout ref ${escapeHtml(t.external_transaction_id)}</p>` : ""}
@@ -73,6 +83,14 @@ function renderCashouts(cashouts) {
       </div>`;
     })
     .join("");
+  list.querySelectorAll("button[data-cashout-approve]").forEach((button) =>
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      await api(`/api/cashouts/${button.dataset.cashoutApprove}/approve`, { method: "POST", body: JSON.stringify({ revision: button.dataset.revision }) }).catch((e) => {
+        document.getElementById("cashout-status").textContent = e.message;
+      });
+      await refresh();
+    }));
   list.querySelectorAll("button[data-cashout-refresh]").forEach((button) =>
     button.addEventListener("click", async () => {
       await api(`/api/cashouts/${button.getAttribute("data-cashout-refresh")}/refresh`, { method: "POST", body: "{}" }).catch((e) => {
@@ -588,7 +606,7 @@ function renderAgent(agent) {
   } else {
     list.innerHTML = agent.pending.map((proposal) => proposalCard(proposal, true)).join("");
     list.querySelectorAll("[data-approve]").forEach((button) => {
-      button.addEventListener("click", () => reviewProposal(button.getAttribute("data-approve"), "approve"));
+      button.addEventListener("click", () => reviewProposal(button.getAttribute("data-approve"), "approve", button.dataset.revision));
     });
     list.querySelectorAll("[data-reject]").forEach((button) => {
       button.addEventListener("click", () => reviewProposal(button.getAttribute("data-reject"), "reject"));
@@ -615,7 +633,7 @@ function renderAgent(agent) {
 function proposalCard(proposal, actionable = false) {
   const actions = actionable
     ? `<div class="row">
-        <button type="button" data-approve="${proposal.id}">Approve</button>
+        <button type="button" data-approve="${proposal.id}" data-revision="${escapeHtml(proposal.approvalRevision || "")}">Approve</button>
         <button type="button" class="secondary" data-reject="${proposal.id}">Reject</button>
       </div>`
     : `<p class="muted">Status: ${escapeHtml(proposal.status)}</p>`;
@@ -661,10 +679,10 @@ function badgeFor(action) {
   return "unpaid";
 }
 
-async function reviewProposal(id, action) {
+async function reviewProposal(id, action, revision) {
   orderStatus.textContent = action === "approve" ? "Approving proposal…" : "Rejecting proposal…";
   try {
-    await api(`/api/agent/proposals/${id}/${action}`, { method: "POST", body: "{}" });
+    await api(`/api/agent/proposals/${id}/${action}`, { method: "POST", body: JSON.stringify({ revision }) });
     orderStatus.textContent = action === "approve" ? "Proposal approved. Nothing was sent or submitted automatically." : "Proposal rejected.";
     await refresh();
   } catch (error) {

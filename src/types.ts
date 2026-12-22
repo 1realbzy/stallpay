@@ -102,6 +102,8 @@ export type StoreData = {
   decisions: AgentDecisionLog[];
   agentLastRunAt?: string;
   cashouts?: CashoutRecord[];
+  financialOperations?: import("./financial.ts").FinancialOperation[];
+  observedPayouts?: import("./matcher.ts").MatchInput[];
 };
 
 // StallPay's own record of a SEP-24 withdrawal (cash-out to mobile money).
@@ -121,6 +123,8 @@ export type CashoutRecord = {
   // Office-hour check: the stellar_transaction_id's payment carries the anchor memo.
   memoCheck?: { ok: boolean; problems: string[]; checkedAt: string } | null;
   settlementVerifiedAt?: string;
+  operationId?: string;
+  approvedQuote?: Record<string, unknown>;
   token: string;
   createdAt: string;
   updatedAt: string;
@@ -181,6 +185,8 @@ export type AgentProposal = {
   chaseCount?: number;
   nextChaseAt?: string | null;
   refund?: RefundPlan;
+  operationId?: string;
+  approvalRevision?: string;
   matches?: RankedMatch[];
   chosenInvoiceId?: string | null;
   approvedAt?: string;
