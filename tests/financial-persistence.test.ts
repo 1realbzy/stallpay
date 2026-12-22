@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { test } from "node:test";
+import { Keypair } from "@stellar/stellar-sdk";
+import type { StoreData } from "../src/types.ts";
+import type { MockAnchorState } from "../src/mockAnchor.ts";
+
+const exec = promisify(execFile);
+const cwd = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+test("same withdrawal intent remains unique across independent server/CLI process restarts", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "stallpay-persistence-"));
+  const env = {
+    PATH: process.env.PATH,
+    HOME: dir,
+    STALLPAY_DATA_DIR: dir,
+    MERCHANT_SECRET: Keypair.random().secret(),
+    BUYER_SECRET: Keypair.random().secret(),
+    ANCHOR_SECRET: Keypair.random().secret(),
+  };
+  const run = async () => {
+    const { stdout } = await exec(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { startCashout } from "./src/cashout.ts";
+      try {
+        const r = await startCashout({ anchor: "mock", amount: "2", idempotencyKey: "cross-process-intent-001" });
+        console.log(JSON.stringify({ id: r.id, anchorTxId: r.anchorTxId }));
+      } catch (error) { console.log(JSON.stringify({ error: error.message })); }
+    `], { cwd, env, timeout: 20000 });
+    return JSON.parse(stdout.trim()) as { id?: string; anchorTxId?: string; error?: string };
+  };
+  try {
+    const concurrent = await Promise.all([run(), run()]);
+    const accepted = concurrent.find((r) => r.id);
+    assert.ok(accepted?.anchorTxId);
+    for (const result of concurrent) {
+      if (result.id) assert.equal(result.id, accepted.id);
+      else assert.match(result.error ?? "", /reserved or outcome unknown/);
+    }
+    // Both original processes have exited. A third fresh process must return
+    // the same persisted operation, not create another provider withdrawal.
+    assert.deepEqual(await run(), accepted);
+    const store = JSON.parse(await readFile(path.join(dir, "store.json"), "utf8")) as StoreData;
+    const mock = JSON.parse(await readFile(path.join(dir, "mock-anchor.json"), "utf8")) as MockAnchorState;
+    assert.equal(store.financialOperations?.length, 1);
+    assert.equal(store.cashouts?.length, 1);
+    assert.equal(mock.transactions.length, 1);
+    assert.equal(mock.transactions[0].id, accepted.anchorTxId);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
