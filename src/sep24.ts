@@ -221,5 +221,5 @@ export function checkAnchorPayment(
 }
 
 export function isStellarAmount(value: string): boolean {
-  return /^(?:0|[1-9]\d{0,11})(?:\.\d{1,7})?$/.test(value) && compareXlm(value, "0") > 0;
+  return /^(?:0|[1-9]\d{0,11})(?:\.\d{1,7})?$/.test(value) && compareXlm(value, "0") > 0 && compareXlm(value, "922337203685.4775807") <= 0;
 }

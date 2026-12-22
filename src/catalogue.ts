@@ -105,9 +105,7 @@ export function compareXlm(a: string | number, b: string | number): number {
 
 export function addXlm(a: string | number, b: string | number): string {
   const sum = toStroops(a) + toStroops(b);
-  const whole = sum / 10_000_000n;
-  const frac = (sum % 10_000_000n).toString().padStart(7, "0");
-  return formatXlm(`${whole.toString()}.${frac}`);
+  return stroopsToDecimal(sum);
 }
 
 export function subtractXlm(left: string | number, right: string | number): string {
@@ -115,9 +113,15 @@ export function subtractXlm(left: string | number, right: string | number): stri
   if (diff < 0n) {
     throw new Error("subtractXlm would be negative");
   }
-  const whole = diff / 10_000_000n;
-  const frac = (diff % 10_000_000n).toString().padStart(7, "0");
-  return formatXlm(`${whole.toString()}.${frac}`);
+  return stroopsToDecimal(diff);
+}
+
+// Do not convert exact ledger units back through Number: near Stellar's
+// int64 amount boundary a floating-point round trip can lose stroops.
+function stroopsToDecimal(stroops: bigint): string {
+  const whole = stroops / 10_000_000n;
+  const frac = (stroops % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : String(whole);
 }
 
 export function xlmToGhs(amountXlm: string | number, ghsPerXlm: number): number {

@@ -13,7 +13,7 @@ import {
   submitInteractive,
   type MockAnchorState,
 } from "../src/mockAnchor.ts";
-import { buildWithdrawPayment, checkAnchorPayment, sep10Token, type FetchLike, type Sep24Transaction } from "../src/sep24.ts";
+import { buildWithdrawPayment, checkAnchorPayment, isStellarAmount, sep10Token, type FetchLike, type Sep24Transaction } from "../src/sep24.ts";
 import type { CashoutRecord } from "../src/types.ts";
 
 const USDC = `USDC:${USDC_TESTNET_ISSUER}`;
@@ -260,4 +260,12 @@ it("keeps only expected display data from the anchor", async () => {
   } as unknown as CashoutRecord);
   assert.deepEqual(value.transaction, { amount_in: "2" });
   assert.equal(value.interactiveUrl, "");
+});
+
+it("rejects out-of-range and non-exact Stellar amounts before provider work", () => {
+  assert.equal(isStellarAmount("922337203685.4775807"), true);
+  assert.equal(isStellarAmount("922337203685.4775808"), false);
+  assert.equal(isStellarAmount("0.00000001"), false);
+  assert.equal(isStellarAmount("1e-7"), false);
+  assert.equal(isStellarAmount("0.0000001"), true);
 });

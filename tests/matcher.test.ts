@@ -52,6 +52,8 @@ describe("amount maths", () => {
     assert.equal(compareXlm("0.9", "1"), -1);
     assert.equal(addXlm("0.4", "0.6"), "1");
     assert.equal(subtractXlm("1", "0.4"), "0.6");
+    assert.equal(addXlm("922337203685.4775806", "0.0000001"), "922337203685.4775807");
+    assert.equal(subtractXlm("922337203685.4775807", "0.0000001"), "922337203685.4775806");
     assert.equal(xlmToGhs("0.6", 15), 9);
     assert.equal(xlmToGhs("1", 15), 15);
   });

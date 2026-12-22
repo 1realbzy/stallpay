@@ -116,7 +116,7 @@ Then open http://localhost:3000.
 3. `npm run demo`: resets the local ledger, creates invoices and sends real testnet XLM payments (exact, short, over, no memo), then runs the agent. It prints stellar.expert links.
 4. USDC: `npm run trustline`, then fund the buyer with testnet USDC from the [Circle faucet](https://faucet.circle.com) (manual), then `npm run demo:usdc`.
 5. Muxed, sponsorship, fee-bump, refund: `npm run sponsor-seller`, then `npm run demo:step2 -- --approve-test-transaction` (needs about 7 testnet USDC on the buyer).
-6. MOCK cash-out: `npm run mock-anchor:setup`, then `npm run demo:cashout` (needs 2 testnet USDC on the merchant). Add `-- --testanchor` to try SDF's test anchor (you fill its web form in a browser).
+6. MOCK cash-out: `npm run mock-anchor:setup`, then `npm run demo:cashout -- --approve-test-transaction` (needs 2 testnet USDC on the merchant). Add `--testanchor` to try SDF's test anchor (you fill its web form in a browser).
 7. `npm start` and open http://localhost:3000 to do the same from the dashboard.
 
 The demo scripts sign refunds and anchor payments with test keys to stand in for the seller's wallet. That is test code only; the app itself never signs them. Testnet is reset every few months, so you may need to run `npm run setup` again.
