@@ -193,7 +193,7 @@ app.post("/api/sync", async (_req, res) => {
     const agent = await runAgentOnce();
     res.json({ ...sync, agent: { proposed: agent.proposed, noops: agent.noops, ranAt: agent.ranAt } });
   } catch (error) {
-    res.status(500).json({ error: messageOf(error) });
+    res.status(503).json({ error: "Testnet reconciliation is unavailable. Check recorded status before retrying." });
   }
 });
 
@@ -203,7 +203,7 @@ app.post("/api/agent/run", async (_req, res) => {
     const agent = await runAgentOnce();
     res.json({ sync: sync.summary, agent });
   } catch (error) {
-    res.status(500).json({ error: messageOf(error) });
+    res.status(503).json({ error: "Testnet reconciliation is unavailable. Check recorded status before retrying." });
   }
 });
 

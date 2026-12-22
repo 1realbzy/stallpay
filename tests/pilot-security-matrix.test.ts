@@ -105,7 +105,7 @@ test("isolated pilot authorization matrix, malformed requests, and optional auth
     ];
     for(const [method,route,body,allowed] of routeMatrix){
       const u=await probe("anonymous",route,method,body);assert.equal(u.status,401,`anonymous ${method} ${route}`);
-      for(const role of roles){const r=await probe(role,route,method,body);if(allowed.includes(role)){assert.ok(![401,403,429].includes(r.status),`${role} ${method} ${route}: ${r.status}`);if(r.status>=500)assert.ok(["/api/sync","/api/agent/run"].includes(route),`unexpected server failure: ${role} ${route}`);}else assert.equal(r.status,403,`${role} ${method} ${route}`);}
+      for(const role of roles){const r=await probe(role,route,method,body);if(allowed.includes(role)){assert.ok(![401,403,429].includes(r.status),`${role} ${method} ${route}: ${r.status}`);if(r.status>=500){assert.ok(["/api/sync","/api/agent/run"].includes(route),`unexpected server failure: ${role} ${route}`);assert.equal(r.status,503);assert.deepEqual(await r.json(),{error:"Testnet reconciliation is unavailable. Check recorded status before retrying."});}}else assert.equal(r.status,403,`${role} ${method} ${route}`);}
     }
     const inv=await probe("owner","/api/invoices","POST",{items:[{productId:"mango",quantity:1}],note:"isolated-only-A"});assert.equal(inv.status,201);const id=(await inv.json()).invoice.id;
     assert.equal((await probe("viewer",`/api/invoices/${id}`,"GET",undefined,{"x-merchant-id":sessions.owner.merchant})).status,404);
