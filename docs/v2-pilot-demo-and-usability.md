@@ -112,7 +112,7 @@ Use participant codes P01–P05; capture occupation/experience bands only if rel
 
 ### Scripted tasks
 
-Task cards use fictional Tropi Twist at GHS 15 per bottle and sample SKU names. Each synthetic receipt has a predeclared truth label; memo and asset/network are displayed, not inferred from amount alone. Example reference values are fictional; for live Testnet pay-in the fixture's actual invoice memo must be used.
+Task cards use fictional Tropi Twist at GHS 15 per bottle and sample SKU names. [Synthetic paired case cards](pilot-synthetic-cases.csv) give matched A/B inputs and truth labels for the timed baseline comparison. Fake receipt IDs are worksheet labels, not Stellar transaction hashes; demo conversion here is fixed at GHS 12 / Testnet USDC and GHS 15 / Testnet XLM. For the actual baseline score convert these into equivalent fictional direct-GHS MoMo receipts; wrong asset maps to unsupported payment channel/currency and unknown reference maps to unmatched alert. No actual receipts are imported by this CSV. Each synthetic receipt has a predeclared truth label; memo and asset/network are displayed, not inferred from amount alone. Example reference values are fictional; for live Testnet pay-in the fixture's actual invoice memo must be used.
 
 | Task | Action and expected safe behavior | Observation |
 |---|---|---|

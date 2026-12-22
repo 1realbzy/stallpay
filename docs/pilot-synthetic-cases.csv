@@ -1,0 +1,17 @@
+case_id,paired_set,order_text,invoice_total_ghs,demo_invoice_asset,demo_invoice_asset_amount,synthetic_receipt_id,receipt_asset,receipt_amount,reference_state,prior_receipt_id,expected_state,operator_action
+A01,A,"2 mango and 1 pineapple",45.00,USDC,3.75,FAKE-A01,USDC,3.75,exact,,paid,Verify invoice and ledger evidence
+B01,B,"2 ginger and 1 watermelon",45.00,USDC,3.75,FAKE-B01,USDC,3.75,exact,,paid,Verify invoice and ledger evidence
+A02,A,"3 mango",45.00,USDC,3.75,FAKE-A02,USDC,2.50,exact,,underpaid,Show GHS 15 equivalent remaining and review draft reminder
+B02,B,"3 ginger",45.00,USDC,3.75,FAKE-B02,USDC,2.50,exact,,underpaid,Show GHS 15 equivalent remaining and review draft reminder
+A03,A,"1 pineapple and 2 watermelon",45.00,USDC,3.75,FAKE-A03,USDC,5.00,exact,,overpaid,Review GHS 15 equivalent refund; no action without correct role and approval
+B03,B,"1 mango and 2 ginger",45.00,USDC,3.75,FAKE-B03,USDC,5.00,exact,,overpaid,Review GHS 15 equivalent refund; no action without correct role and approval
+A04,A,"2 pineapple and 1 mango",45.00,USDC,3.75,FAKE-A04,USDC,3.75,exact,,paid,First receipt is matched once
+A04-D,A,"same invoice as A04",45.00,USDC,3.75,FAKE-A04,USDC,3.75,exact,FAKE-A04,duplicate,Do not credit the same receipt again
+B04,B,"2 watermelon and 1 ginger",45.00,USDC,3.75,FAKE-B04,USDC,3.75,exact,,paid,First receipt is matched once
+B04-D,B,"same invoice as B04",45.00,USDC,3.75,FAKE-B04,USDC,3.75,exact,FAKE-B04,duplicate,Do not credit the same receipt again
+A05,A,"3 pineapple",45.00,USDC,3.75,FAKE-A05,XLM,3.00,exact,,unmatched,Wrong asset: do not mark paid
+B05,B,"3 watermelon",45.00,USDC,3.75,FAKE-B05,XLM,3.00,exact,,unmatched,Wrong asset: do not mark paid
+A06,A,"2 pineapple and 1 ginger",45.00,USDC,3.75,FAKE-A06,USDC,3.75,missing memo without muxed ID,,unmatched,No exact reference: inspect exception
+B06,B,"2 mango and 1 watermelon",45.00,USDC,3.75,FAKE-B06,USDC,3.75,missing memo without muxed ID,,unmatched,No exact reference: inspect exception
+A07,A,"2 ginger and 1 mango",45.00,USDC,3.75,FAKE-A07,USDC,3.75,wrong memo,,unmatched,Wrong reference: inspect exception
+B07,B,"2 watermelon and 1 pineapple",45.00,USDC,3.75,FAKE-B07,USDC,3.75,wrong memo,,unmatched,Wrong reference: inspect exception
