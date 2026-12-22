@@ -4,7 +4,7 @@
 
 ## 1. Reproduce the demo
 
-### Default release rehearsal: no live network or wallet signing
+### Default release rehearsal: no live network or payment signing
 
 Use Node 24 or later and a clean checkout with no `.env`. Run `npm ci`, then
 `npm run demo:offline`. It starts the actual application on a private loopback port
@@ -22,7 +22,7 @@ transfer or real payout. Reviewable historical on-chain evidence is separate.
 The runner revokes sessions on success and removes its temporary directory.
 
 
-The [recorded live evidence](v2-live-testnet-evidence.md) proves two historical 2-USDC transfers on official Stellar Testnet and separate locally simulated MoMo settlement. The latest authenticated pilot hardening changes (MFA and roles, custody/key management, limits, audit/recovery) are tested separately; prior transaction evidence is not proof of a new runtime's full completed flow.
+The [new external-wallet release verification](v2-release-external-wallet-testnet.md) records the fresh dual-principal MFA-authorized 2-USDC Testnet withdrawal and separate simulated MoMo outcome. The [historical recorded live evidence](v2-live-testnet-evidence.md) proves earlier transfers only. Use the release workflow for supervised testing, and keep all payment and settlement evidence labels distinct.
 
 ### Read-only: no wallets, no new payment
 
