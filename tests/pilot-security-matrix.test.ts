@@ -122,7 +122,7 @@ test("isolated pilot authorization matrix, malformed requests, and optional auth
       const targets=["/api/health","/api/dashboard","/api/proofs","/api/cashouts","/api/parse"];
       // Seed owner-session messages immediately before scans. Restrict replacement
       // rules to the in-scope loopback origin and active scanner initiator.
-      await probe("owner","/api/dashboard");await probe("owner","/api/proofs");await probe("owner","/api/cashouts");await probe("owner","/api/parse","POST",{text:"2 mangoes"});
+      await probe("anonymous","/api/health");await probe("owner","/api/dashboard");await probe("owner","/api/proofs");await probe("owner","/api/cashouts");await probe("owner","/api/parse","POST",{text:"2 mangoes"});
       for(const [desc,header,replacement] of [["fixture-cookie","Cookie",sessions.owner.cookie],["fixture-csrf","X-CSRF-Token",sessions.owner.csrf]]){
         const result=await api("replacer","action","addRule",{description:desc,enabled:"true",matchType:"REQ_HEADER",matchRegex:"false",matchString:header,replacement,initiators:"2",url:`http://127\\.0\\.0\\.1:${port}/.*`});assert.equal(result.Result,"OK");
       }
