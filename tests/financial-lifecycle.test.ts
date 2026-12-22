@@ -27,7 +27,7 @@ it("persists one start across concurrent same-key requests and lost response; re
   assert.equal((await loadStore()).cashouts?.filter((r) => r.operationId === record.operationId).length, 1);
   assert.equal((await loadMockAnchor()).transactions.filter((r) => r.id === record.anchorTxId).length, 1);
   await assert.rejects(startCashout({ ...input, amount: "3" }), /conflicts/);
-  const lost = { ...input, idempotencyKey: "test-lifecycle-lost" };
+  const lost = { ...input, amount: "3", idempotencyKey: "test-lifecycle-lost" };
   let calls = 0;
   const failingProvider: typeof anchorFor = async (choice) => {
     const provider = await anchorFor(choice);
@@ -39,6 +39,7 @@ it("persists one start across concurrent same-key requests and lost response; re
   };
   await assert.rejects(startCashout(lost, { provider: failingProvider }), /timeout/);
   await assert.rejects(startCashout(lost, { provider: failingProvider }), /outcome unknown/);
+  await assert.rejects(startCashout({ ...lost, idempotencyKey: "test-lifecycle-fresh" }, { provider: failingProvider }), /unresolved provider outcome/);
   assert.equal(calls, 1);
   assert.equal((await loadStore()).financialOperations?.find((o) => o.requestKey === lost.idempotencyKey)?.state, "unknown");
 });
@@ -99,6 +100,9 @@ it("full local mock lifecycle gates XDR on exact revision, refuses tampering and
   const funded = await refreshCashout(record.id, { ledger });
   assert.equal(funded.status, "pending_anchor");
   assert.equal((await loadStore()).financialOperations!.find((o) => o.id === initial.operationId)?.state, "funded");
+  const regressed = await refreshCashout(record.id, { provider: spoofProvider({ status: "pending_user_transfer_start" }), ledger });
+  assert.equal(regressed.status, "unknown_settlement");
+  assert.equal(publicCashout(regressed, (await loadStore()).financialOperations).paymentPlan?.xdr, null);
   completeDuePayouts(mock, 0);
   await saveMockAnchor(mock);
   const ambiguous = await refreshCashout(record.id, { ledger: async () => null });

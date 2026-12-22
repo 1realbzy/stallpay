@@ -80,6 +80,10 @@ export async function startCashout(input: { anchor: AnchorChoice; amount: string
       if (!replay) throw new Error("Withdrawal request already reserved or outcome unknown. Do not repeat with a new key.");
       return;
     }
+    if (financialOps(store).some((op) => op.kind === "withdrawal" && op.requestFingerprint === fingerprint &&
+        !op.resourceId && (op.state === "starting" || op.state === "unknown"))) {
+      throw new Error("A matching withdrawal has an unresolved provider outcome. Reconcile before creating another request.");
+    }
     financialOps(store).push({ id: operationId, kind: "withdrawal", requestKey: key,
       requestFingerprint: fingerprint, state: "starting", history: [{ state: "starting", at: new Date().toISOString(), detail: "Reserved before provider request." }] });
   });
@@ -238,7 +242,10 @@ export async function refreshCashout(id: string, deps: {
   if (problems.length || (!ledgerVerified && (hash || ["pending_anchor", "pending_external", "completed", "refunded"].includes(t.status))) ||
       (t.status === "completed" && !payoutVerified) || t.status === "refunded") status = "unknown_settlement";
   if (op?.authorization && !ledgerVerified && TERMINAL_STATUSES.includes(t.status)) status = "unknown_settlement";
-  if (op?.state === "funded" && !ledgerVerified) status = "unknown_settlement";
+  if ((op?.state === "funded" || op?.ledgerHash) &&
+      (!ledgerVerified || ["incomplete", "pending_user_transfer_start"].includes(t.status))) {
+    status = "unknown_settlement";
+  }
   if (op?.authorization && paymentPlan && date.getTime() >= Date.parse(op.authorization.expiresAt) && !ledgerVerified) status = "unknown_settlement";
   if (problems.length) memoCheck = { ok: false, checkedAt: now, problems };
   let applied = false;
@@ -313,7 +320,7 @@ export async function refreshOpenCashouts(): Promise<number> {
 export function publicCashout(record: CashoutRecord, operations: import("./financial.ts").FinancialOperation[] = []) {
   const { token: _token, transaction, approvedQuote, paymentPlan, ...rest } = record;
   const op = operations.find((o) => o.id === record.operationId);
-  const released = !!op?.authorization && !!op.terms && op.authorization.revision === op.terms.revision && record.status === "pending_user_transfer_start" && Date.now() < Date.parse(op.authorization.expiresAt);
+  const released = op?.state === "released" && !op.ledgerHash && !!op.authorization && !!op.terms && op.authorization.revision === op.terms.revision && record.status === "pending_user_transfer_start" && Date.now() < Date.parse(op.authorization.expiresAt);
   const status = record.status === "completed" && !verifiedCompletion(record, op) ? "unknown_settlement" : record.status;
   // Wallet-facing UI requires these display fields, not arbitrary provider
   // payloads, customer data, callback links, or provider auth credentials.
