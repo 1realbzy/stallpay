@@ -2,9 +2,90 @@
 
 StallPay turns a WhatsApp-style juice order into a Stellar Testnet invoice, then matches the payment back to that order by memo, muxed address, asset and amount. A human-approved agent loop handles the exceptions: short payments, overpayments and payments with no reference.
 
-Built by Herbert Bempong in Accra for the Stellar Buildathon 2026 (Ghana chapter).
+Built by Herbert Bempong in Accra for the Stellar Buildathon 2026 (Ghana chapter). The repository is MIT-licensed and meant to run locally.
 
-> **Status, plainly:** this is a working **Stellar Testnet prototype**. It is not a live shop integration. It has **no users, no customers and no traction yet**. Testnet USDC has no value. The mobile money cash-out is a **MOCK**: the USDC leg is a real testnet transaction, the MoMo payout is simulated.
+> **Status, plainly:** this is a working **supervised Stellar Testnet prototype**. It is not a live shop integration. It has **no live customers, no Mainnet, and no real customer funds**. Testnet USDC has no value. The mobile money cash-out is a **MOCK**: the USDC leg is a real testnet transaction, the MoMo payout is simulated.
+
+## Open-source AI review notes
+
+License: [MIT](./LICENSE). Runtime: Node 24 on one machine. Default path needs no model and no cloud account.
+
+This is a supervised Stellar Testnet prototype. It has no live customers, no Mainnet deployment, and no real customer funds. Mobile money payouts are simulated.
+
+### Deterministic and probabilistic boundary
+
+| Concern | Owner | LLM role |
+|---|---|---|
+| Catalogue SKU and GHS price | Deterministic catalogue | None. Model prices are discarded. |
+| Invoice total, memo, QR, SEP-7 | Deterministic after seller confirm | None |
+| Payment match and settlement | Horizon evidence plus matcher | None. Model cannot mark paid. |
+| Refund, cash-out, message send | Human approval, then external wallet or paste-back | Reason wording only |
+| Messy order item ids and quantities | Optional LLM after regex finds nothing | Suggest catalogue items only |
+| Agent exception action | Deterministic rules | Optional one-sentence reason |
+
+The model never sets catalogue prices, invents a payable SKU, certifies settlement, bypasses human approval, or signs or moves funds.
+
+### Threat model
+
+Untrusted inputs: pasted WhatsApp order text, and any JSON returned by the configured model.
+
+Controls:
+- Order text is sent as a JSON field, not concatenated into the system prompt as instructions.
+- Parsed items must resolve to the catalogue. Unknown SKUs are dropped. Quantity must be an integer from 1 to 99.
+- Catalogue pricing runs after parse and again at invoice confirm.
+- Settlement uses ledger amount, asset, memo or muxed id. LLM output is not an input to the matcher.
+- Money actions stay `requiresApproval: true`. Enrichment may change `reason` only.
+- `STALLPAY_LLM_LOCAL_ONLY=true` allows only `localhost`, `127.0.0.1`, and `::1`. Credentialed URLs, other hosts, and non-http schemes are rejected before `fetch`. Redirects are refused in local-only mode.
+- Request timeout is bounded (`STALLPAY_LLM_TIMEOUT_MS`, default 15000, clamp 1000 to 30000). Timeout, HTTP failure, or malformed output falls back to the regex result.
+- No LLM configured means the regex parser and rule agent run alone.
+
+Residual risk: a local model can still misread a messy order. The seller must review items before confirm. StallPay does not send WhatsApp messages.
+
+### Local open-weight setup
+
+Ollama:
+
+```bash
+ollama pull qwen2.5:3b
+# or: ollama pull llama3.2:3b
+ollama serve
+```
+
+Then in `.env`:
+
+```bash
+STALLPAY_LLM_LOCAL_ONLY=true
+OPENAI_API_URL=http://127.0.0.1:11434/v1
+OPENAI_MODEL=qwen2.5:3b
+```
+
+No API key is required for that loopback URL.
+
+llama.cpp:
+
+```bash
+llama-server -m /path/to/qwen2.5-3b-instruct-q4_k_m.gguf --host 127.0.0.1 --port 8080
+```
+
+```bash
+STALLPAY_LLM_LOCAL_ONLY=true
+OPENAI_API_URL=http://127.0.0.1:8080/v1
+OPENAI_MODEL=qwen2.5:3b
+```
+
+vLLM uses the same client against `http://127.0.0.1:8000/v1`. A remote OpenAI-compatible endpoint still works if you set a key and leave local-only mode off.
+
+### Verification
+
+```bash
+npm ci
+npm run typecheck
+node --check public/app.js
+npm test
+npm run demo:offline
+```
+
+`tests/llm.test.ts` uses a local stub HTTP server. It does not call Ollama or any remote model host.
 
 ## The problem
 
@@ -14,7 +95,7 @@ StallPay's answer is an exception ledger: every invoice has a unique reference o
 
 ## What it does
 
-- Parses a pasted WhatsApp order (regex first, optional LLM if a key is set).
+- Parses a pasted WhatsApp order (regex first, optional local or remote LLM if configured).
 - Lets the seller review and edit items and quantities, and flags low-confidence or unknown items.
 - Prices from a catalogue, not from a number the customer typed. The invoice, memo and QR are created only after the seller confirms.
 - Converts cedis to XLM at a fixed demo rate: 15 GHS = 1 XLM, so one bottle is 1 XLM.
@@ -314,12 +395,14 @@ That should become 2 pineapple + 1 mango = GHS 45 = 3 XLM (or 3.75 USDC at the U
 
 ## Optional LLM fallback
 
-The sample order does not need a language model. If a messy message does not match the catalogue, you can set `OPENAI_API_KEY` or `STALLPAY_LLM_KEY` in `.env`. The model may suggest items, but the price still comes from the catalogue. Leave the key unset if you do not want this.
+The sample order does not need a language model. If regex finds no catalogue items, StallPay can ask an OpenAI-compatible model for item ids and quantities. Setup commands are in the review notes above. Leave `OPENAI_API_URL` and the API keys unset to keep the deterministic parser only.
+
+The model may suggest items. Catalogue pricing, settlement matching, and human approval stay unchanged.
 
 ## Limits and honest status
 
 - Testnet only. Do not point this app at mainnet. Testnet USDC has no value, and the GHS rates are fixed demo numbers.
-- No users, no customers, no live shop, no revenue. Tropi Twist is the demo shop name.
+- No live customers, no live shop, no revenue, no Mainnet, no real customer funds. Tropi Twist is the demo shop name.
 - The mobile money cash-out is a MOCK. No anchor for Ghana is connected yet, and no real MoMo payout happens. SDF's test anchor works end to end but pays out to a fake bank account.
 - StallPay does not send WhatsApp messages. The seller copies replies into the chat.
 - Local-only merchant staff authentication/MFA, tenant-scoped data, transactional SQLite, rate limits and authenticated audit history are implemented. Public HTTPS deployment, distributed capacity, external key custody, and real Ghana settlement remain unverified.
@@ -333,6 +416,8 @@ The sample order does not need a language model. If a messy message does not mat
 - Keep `.env` and `data/` off git (both are in `.gitignore`).
 - The dashboard never receives secret keys.
 - The agent never signs or submits a transaction that moves money.
+- The LLM never sets catalogue prices, certifies settlement, bypasses human approval, or signs or moves funds.
+- With `STALLPAY_LLM_LOCAL_ONLY=true`, StallPay refuses non-local LLM endpoints so order text stays on the merchant machine.
 
 ## License
 

@@ -6,7 +6,7 @@ import { muxedAddress, newMuxedId } from "./muxed.ts";
 import { ghsToXlm, publicCatalogue, roundCedis } from "./catalogue.ts";
 import { config } from "./config.ts";
 import { publicCashout, publicProof } from "./cashout.ts";
-import { parseWithLlm } from "./llm.ts";
+import { llmEnabled, parseWithLlm, type LlmConfig } from "./llm.ts";
 import { applyPayment, buildLedger, invoiceBalances, summarise } from "./matcher.ts";
 import { makeMemo } from "./memo.ts";
 import { messagesForInvoice } from "./messages.ts";
@@ -44,16 +44,20 @@ export function ghsRateFor(asset: InvoiceAsset): number {
   return asset === "USDC" ? config.ghsPerUsdc : config.ghsPerXlm;
 }
 
+function currentLlmConfig(): LlmConfig {
+  return {
+    apiKey: config.llmApiKey,
+    apiUrl: config.llmApiUrl,
+    model: config.llmModel,
+    localOnly: config.llmLocalOnly,
+    timeoutMs: config.llmTimeoutMs,
+  };
+}
+
 export async function parseAndPrice(text: string) {
+  const llm = currentLlmConfig();
   const parsed = await parseOrder(text, {
-    llm: config.llmApiKey
-      ? (order) =>
-          parseWithLlm(order, {
-            apiKey: config.llmApiKey,
-            apiUrl: config.llmApiUrl,
-            model: config.llmModel,
-          })
-      : undefined,
+    llm: llmEnabled(llm) ? (order) => parseWithLlm(order, llm) : undefined,
   });
   const amountXlm = parsed.ok ? ghsToXlm(parsed.amountGhs, config.ghsPerXlm) : "0";
   const amountUsdc = parsed.ok ? ghsToXlm(parsed.amountGhs, config.ghsPerUsdc) : "0";
@@ -256,7 +260,8 @@ export async function dashboard() {
     hasUsdcTrustline,
     ghsPerXlm: config.ghsPerXlm,
     ghsPerUsdc: config.ghsPerUsdc,
-    llmEnabled: Boolean(config.llmApiKey),
+    llmEnabled: llmEnabled(currentLlmConfig()),
+    llmLocalOnly: Boolean(config.llmLocalOnly),
     network: "testnet",
     catalogue: publicCatalogue(),
     summary: summarise(store.invoices, store.payments),
