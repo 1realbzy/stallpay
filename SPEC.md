@@ -166,7 +166,7 @@ The main dashboard view is an exception ledger. Exceptions come first: underpaid
 
 The exception ledger is the agent's to-do list. A background loop runs on the same interval as Horizon polling, and `npm run agent` runs one cycle by hand.
 
-Each cycle: sync new Testnet payments, observe invoice and payment states, run a clear **decide** step, then enqueue a proposal if needed. Rules decide the action first. If `OPENAI_API_KEY` or `STALLPAY_LLM_KEY` is set, the model may only rephrase the reason. If the key is missing or the call fails, the deterministic rule decision is used unchanged. The model cannot approve work, sign a transaction, or skip money approval.
+Each cycle: sync new Testnet payments, observe invoice and payment states, run a clear **decide** step, then enqueue a proposal if needed. Rules decide the action first. If a local open-weight endpoint is configured, or if `OPENAI_API_KEY` / `STALLPAY_LLM_KEY` is set, the model may only rephrase the reason. If no LLM is configured or the call fails, the deterministic rule decision is used unchanged. The model cannot approve work, sign a transaction, skip money approval, set catalogue prices, or certify settlement.
 
 Actions:
 
@@ -196,10 +196,11 @@ Default path: a deterministic parser against the catalogue.
 
 LLM fallback (optional):
 
-- Used only when the regex path finds no items and `OPENAI_API_KEY` (or `STALLPAY_LLM_KEY`) is set.
+- Used only when the regex path finds no items and an LLM is configured: a localhost OpenAI-compatible URL (no API key required), or a remote endpoint with `OPENAI_API_KEY` / `STALLPAY_LLM_KEY`.
 - The prompt lists the catalogue and asks for JSON `{ items: [{ productId, quantity }], note }`.
 - The server still prices those items from the catalogue. Discard unknown product ids and non-positive quantities.
-- If the key is missing, skip this path. The demo must work offline with the sample order.
+- If no LLM is configured, skip this path. The demo must work offline with the sample order.
+- `STALLPAY_LLM_LOCAL_ONLY=true` blocks non-loopback LLM URLs so merchant order text stays on the local machine.
 - Never log the API key. Never send secrets to the model.
 
 ## 3-minute pitch script

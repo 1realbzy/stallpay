@@ -4,6 +4,15 @@ import dotenv from "dotenv";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_GHS_PER_USDC, DEFAULT_GHS_PER_XLM } from "./catalogue.ts";
+import {
+  DEFAULT_CLOUD_LLM_MODEL,
+  DEFAULT_CLOUD_LLM_URL,
+  DEFAULT_LLM_TIMEOUT_MS,
+  DEFAULT_LOCAL_LLM_MODEL,
+  clampLlmTimeoutMs,
+  isLocalLlmUrl,
+  normalizeChatCompletionsUrl,
+} from "./llm.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 dotenv.config({ path: path.join(root, ".env") });
@@ -30,8 +39,12 @@ export const config = {
   mockAnchorPayoutDelayMs: Number(process.env.MOCK_ANCHOR_PAYOUT_DELAY_MS || 3000),
   pollMs: Number(process.env.POLL_MS || 4000),
   llmApiKey: process.env.STALLPAY_LLM_KEY || process.env.OPENAI_API_KEY || "",
-  llmModel: process.env.OPENAI_MODEL || "gpt-4o-mini",
-  llmApiUrl: process.env.OPENAI_API_URL || "https://api.openai.com/v1/chat/completions",
+  llmModel:
+    process.env.OPENAI_MODEL ||
+    (configuredLocalLlmUrl() ? DEFAULT_LOCAL_LLM_MODEL : DEFAULT_CLOUD_LLM_MODEL),
+  llmApiUrl: process.env.OPENAI_API_URL || DEFAULT_CLOUD_LLM_URL,
+  llmLocalOnly: process.env.STALLPAY_LLM_LOCAL_ONLY === "true",
+  llmTimeoutMs: clampLlmTimeoutMs(Number(process.env.STALLPAY_LLM_TIMEOUT_MS || DEFAULT_LLM_TIMEOUT_MS)),
   agentChaseDelayMs: Number(process.env.AGENT_CHASE_DELAY_MS || 86_400_000),
   agentMaxChases: Number(process.env.AGENT_MAX_CHASES || 3),
   agentRequireMessageApproval: process.env.AGENT_REQUIRE_MESSAGE_APPROVAL !== "false",
@@ -54,6 +67,16 @@ export function assertTestnetConfiguration(settings: Pick<typeof config, "networ
 }
 
 assertTestnetConfiguration(config);
+
+function configuredLocalLlmUrl(): boolean {
+  const configured = (process.env.OPENAI_API_URL || "").trim();
+  if (!configured) return false;
+  try {
+    return isLocalLlmUrl(normalizeChatCompletionsUrl(configured));
+  } catch {
+    return false;
+  }
+}
 
 export function requireSecrets(): { merchantSecret: string; buyerSecret: string } {
   const active = merchantContext();
